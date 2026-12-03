@@ -6,7 +6,7 @@
 // #/canvas shows every project, #/canvas/<project id> just one.
 // Drawn with a <canvas> (stars, edges, hexagons, rings) under an HTML layer (labels, boxes,
 // bubbles) that shares the same camera. Uses globals from app.js ($, esc, state, store, CATS,
-// CAT_COLOR, COLOR, fmt*, shortModel, nowText, updateTimers…).
+// CAT_COLOR, COLOR, fmt*, shortModel, nowText, updateTimers…) and md() from projects.js at call time.
 
 const FL = {
   project: null,
@@ -569,7 +569,7 @@ function renderPanel(agents, sel) {
       const evs = eventsAt(sel.key, nowT()).slice(-80);
       html = `<div class="fl-p-h"><b>${esc(sel.isSub ? sel.a.type : sel.a.name)}</b><a href="#/live/${encodeURIComponent(sel.key)}">open ↗</a></div><div class="fl-chat">${evs.map((e) => {
         if (e.kind === 'tool') return `<div class="fl-c-tool c-${e.cat}"><span class="chip">${esc(e.label)}</span>${esc(e.summary)}${e.result ? (e.result.ok ? ' <i class="ok">✓</i>' : ' <i class="err">✗</i>') : ''}</div>`;
-        if (e.kind === 'say' || e.kind === 'prompt') return `<div class="fl-c-msg ${e.kind}"><b>${e.kind === 'say' ? agentWho(sel.a) : promptWho(e, sel.a)}</b> ${esc(e.text)}</div>`;
+        if (e.kind === 'say' || e.kind === 'prompt') return `<div class="fl-c-msg ${e.kind}"><div class="fl-c-who">${e.kind === 'say' ? agentWho(sel.a) : promptWho(e, sel.a)}</div><div class="md">${md(e.text)}</div></div>`;
         return `<div class="fl-c-note">${esc(e.text)}</div>`;
       }).join('') || '<div class="fl-none">No activity recorded yet.</div>'}</div>`;
     }
