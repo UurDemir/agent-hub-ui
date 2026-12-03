@@ -8,17 +8,19 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCollector, DIR } from './claude.js';
+import { ClaudeCollector } from './claude.js';
 import { CodexCollector } from './codex.js';
 import { OpenClawCollector } from './openclaw.js';
 import { GeminiCollector } from './gemini.js';
 import { CopilotCollector } from './copilot.js';
-import { OpenCodeCollector } from './opencode.js';
+import { OPENCODE_STATE, OpenCodeCollector } from './opencode.js';
 import { Sources } from './sources.js';
 import { metrics } from './metrics.js';
 import { Notifier } from './notify.js';
 import { LocalHistory } from './history.js';
-import { MAX_MESSAGE, sendToSession } from './messaging.js';
+import { MAX_MESSAGE_BODY, cleanMessage, sweepImages } from './attachments.js';
+import { Inbox, Outbox } from './relay.js';
+import { CliCheck } from './cli.js';
 import { ProcessScanner } from './processes.js';
 import { ProjectCatalog } from './projects.js';
 import { Hub, Keyring } from './hub.js';
@@ -45,21 +47,37 @@ const hostAllowed = (req) => !LOOPBACK || allowedHosts.has(String(req.headers.ho
 // They see agents, but not this PC's Claude setup on the Projects page (CLAUDE.md, MCP, hooks…).
 const remoteViewer = (req) => !LOOPBACK || EXTRA_HOSTS.includes(String(req.headers.host).toLowerCase());
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return null; } };
-// Sending messages to sessions is opt-in (--allow-send) and only on a loopback bind. Nothing that any
+// Sending messages to sessions is opt-in (--allow-send) and only on a loopback bind; with --hub it
+// also reaches machines that accept messages (relay.js), still only from a browser on this PC. Nothing that any
 // local program can fetch hands out a send token: the CLI opens (or prints) a one-use link carrying
 // an unlock code in its #fragment, and the tab trades that code for its own token at
 // /api/send/unlock. Each use prints a fresh link for another tab. Sends carry the token in a header.
 const SEND_REQUESTED = process.env.AGENT_HUB_ALLOW_SEND === '1' || process.argv.includes('--allow-send');
-const SEND_ON = SEND_REQUESTED && LOOPBACK;
+// Remote browsers can send only with --send-origin (the dashboard's https:// address) and a separate
+// send password, and only to machines that accept messages, never to this PC's own sessions.
+const SEND_ORIGINS = new Set();
+for (const o of (env.AGENT_HUB_SEND_ORIGINS || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+  let u = null;
+  try { u = new URL(o); } catch { /* reported below */ }
+  if (u?.protocol !== 'https:' || u.pathname !== '/' || u.search || u.hash || u.username) die(`--send-origin must be the dashboard's https:// address, like https://hub.example.com (got "${o}").`);
+  SEND_ORIGINS.add(u.origin);
+}
+const REMOTE_SEND = SEND_REQUESTED && SEND_ORIGINS.size > 0;
+const SEND_ON = SEND_REQUESTED && (LOOPBACK || REMOTE_SEND);
 const SEND_EPOCH = SEND_ON ? randomBytes(8).toString('hex') : null; // not secret: lets a tab drop a token from an earlier run
-const sendTokens = new Set();
+const sendTokens = new Map(); // token -> { remote, at }
+const REMOTE_TOKEN_MS = 12 * 3600e3;
 let unlockCode = null;
 const secretEqual = (got, want) => {
   const a = Buffer.from(String(got ?? ''));
   const b = Buffer.from(want);
   return a.length === b.length && timingSafeEqual(a, b);
 };
-const tokenOk = (t) => [...sendTokens].some((s) => secretEqual(t, s));
+const tokenOk = (t, remote) => {
+  const now = Date.now();
+  for (const [k, v] of sendTokens) if (v.remote && now - v.at > REMOTE_TOKEN_MS) sendTokens.delete(k);
+  return [...sendTokens].some(([k, v]) => v.remote === remote && secretEqual(t, k));
+};
 function unlockLink() {
   unlockCode = randomBytes(32).toString('hex');
   return `${url}/#send=${unlockCode}`;
@@ -77,6 +95,21 @@ const VIEWER_PASSWORD = env.AGENT_HUB_VIEWER_PASSWORD
   || (env.AGENT_HUB_VIEWER_PASSWORD_FILE ? readSecret(env.AGENT_HUB_VIEWER_PASSWORD_FILE) : '');
 if (env.AGENT_HUB_VIEWER_PASSWORD_FILE && !VIEWER_PASSWORD) die(`${env.AGENT_HUB_VIEWER_PASSWORD_FILE} is empty; put the viewer password in it.`);
 const viewerHash = VIEWER_PASSWORD && digest(VIEWER_PASSWORD);
+const SEND_PASSWORD = env.AGENT_HUB_SEND_PASSWORD
+  || (env.AGENT_HUB_SEND_PASSWORD_FILE ? readSecret(env.AGENT_HUB_SEND_PASSWORD_FILE) : '');
+if (SEND_ORIGINS.size && !SEND_REQUESTED) die('--send-origin needs --allow-send.');
+if (REMOTE_SEND && !HUB) die('--send-origin only makes sense with --hub: remote browsers can message reporting machines, not this PC.');
+if (REMOTE_SEND && SEND_PASSWORD.length < 12) die('--send-origin needs a send password of at least 12 characters: --send-password-file <file> or $AGENT_HUB_SEND_PASSWORD.');
+if (REMOTE_SEND && SEND_PASSWORD === VIEWER_PASSWORD) die('The send password must differ from the viewer password.');
+const sendHash = REMOTE_SEND ? digest(SEND_PASSWORD) : null;
+const TLS_CERT = env.AGENT_HUB_TLS_CERT;
+const TLS_KEY = env.AGENT_HUB_TLS_KEY;
+if ((TLS_CERT || TLS_KEY) && !(TLS_CERT && TLS_KEY)) die('--tls-cert and --tls-key go together.');
+// --dashboard-tls: serve the dashboard over HTTPS too, with the same certificate.
+const DASHBOARD_TLS = env.AGENT_HUB_DASHBOARD_TLS === '1';
+if (DASHBOARD_TLS && !TLS_CERT) die('--dashboard-tls needs --tls-cert and --tls-key.');
+const PROTO = DASHBOARD_TLS ? 'https' : 'http';
+const tlsOptions = () => { try { return { cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) }; } catch (e) { return die(`Can't read the TLS certificate: ${e.message}`); } };
 
 if (HUB && !env.AGENT_HUB_KEYS && !env.AGENT_HUB_MACHINES) die('--hub needs --hub-keys <file>: the machines allowed to report. Create entries with --new-key <name>.');
 if (HUB && !LOOPBACK && !VIEWER_PASSWORD) {
@@ -102,14 +135,22 @@ if (env.AGENT_HUB_REPORT_TO) {
 
 /* ---------- data ---------- */
 
+const ACCEPT = env.AGENT_HUB_ACCEPT_MESSAGES === '1'; // --accept-messages, from the hub this PC reports to
+const MESSAGING = SEND_ON || ACCEPT;
 const claude = new ClaudeCollector();
 const procs = new ProcessScanner();
 const runs = (id) => () => procs.others.some((o) => o.id === id);
-const codex = new CodexCollector({ running: runs('codex') });
-const openclaw = new OpenClawCollector({ running: runs('openclaw') });
+const codex = new CodexCollector({
+  running: runs('codex'),
+  sender: MESSAGING ? new CliCheck({ name: 'codex', npmEntry: path.join('@openai', 'codex', 'bin', 'codex.js'), min: [0, 150, 0] }) : null,
+});
+const openclaw = new OpenClawCollector({
+  running: runs('openclaw'),
+  sender: MESSAGING ? new CliCheck({ name: 'openclaw', npmEntry: path.join('openclaw', 'openclaw.mjs'), min: [2026, 7, 0] }) : null,
+});
 const gemini = new GeminiCollector({ running: runs('gemini') });
 const copilot = new CopilotCollector({ running: runs('copilot-cli') });
-const opencode = new OpenCodeCollector({ running: runs('opencode') });
+const opencode = new OpenCodeCollector({ running: runs('opencode'), stateDir: MESSAGING ? OPENCODE_STATE : null });
 const sources = new Sources([claude, codex, openclaw, gemini, copilot, opencode]);
 // A tool with its own collector is listed with the other AI tools only while none of its sessions
 // shows up as an agent (process id in processes.js -> collector).
@@ -117,17 +158,22 @@ const COLLECTED = { codex, openclaw, gemini, 'copilot-cli': copilot, opencode };
 const localOthers = () => procs.others.filter((o) => !COLLECTED[o.id]?.hasLive());
 const catalog = new ProjectCatalog(claude);
 const history = new LocalHistory();
+const entryFor = (name) => { keyring.refresh(); return keyring.entries.find((e) => e.name === name) || null; };
 // --data-dir keeps the hub's machines, sessions and history across restarts (a container volume).
 const hub = HUB ? new Hub({
   dataDir: env.AGENT_HUB_DATA_DIR || null, retainDays: Number(env.AGENT_HUB_RETAIN_DAYS) || 7,
-  levelFor: (name) => { keyring.refresh(); return keyring.entries.find((e) => e.name === name)?.share || null; },
+  levelFor: (name) => entryFor(name)?.share || null,
+  canMessage: (name) => SEND_ON && entryFor(name)?.messages === true,
 }) : null;
+// Messages from this hub's dashboard to sessions on reporting machines.
+const outbox = hub && SEND_ON ? new Outbox({ hub, entryFor }) : null;
 if (hub?.dataDir) {
   const stop = () => { hub.save(); process.exit(0); };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
 }
 const clients = new Set();
+if (ACCEPT && !reportUrl) die('--accept-messages only makes sense with --report-to <hub url>.');
 let reporter = null;
 if (reportUrl) {
   try {
@@ -135,7 +181,7 @@ if (reportUrl) {
       url: reportUrl,
       key: env.AGENT_HUB_REPORT_KEY || (env.AGENT_HUB_REPORT_KEY_FILE ? readSecret(env.AGENT_HUB_REPORT_KEY_FILE) : ''),
       share: env.AGENT_HUB_SHARE || 'metadata',
-      collector: sources, procs: { get others() { return localOthers(); } }, version: VERSION,
+      collector: sources, procs: { get others() { return localOthers(); } }, version: VERSION, accept: ACCEPT,
     });
   } catch (e) { die(e.message); }
 }
@@ -202,7 +248,8 @@ function stream(req, res) {
   });
   res.write(frame('init', JSON.stringify({
     host: os.hostname(),
-    send: remoteViewer(req) ? null : SEND_EPOCH,
+    send: remoteViewer(req) && !REMOTE_SEND ? null : SEND_EPOCH,
+    sendOrigins: remoteViewer(req) && REMOTE_SEND ? [...SEND_ORIGINS] : null, // set: unlock with the send password there
     agents: agents(),
     others: others(),
     events: allEvents(200),
@@ -297,41 +344,71 @@ function refuseSend(req, res) {
   let why;
   if (req.method !== 'POST') why = [405, 'Use POST'];
   else if (!SEND_ON) why = [403, 'Sending is off. Start Agent Hub with --allow-send.'];
-  else if (remoteViewer(req)) why = [403, 'Sending only works from a browser on this PC.'];
-  else if (req.headers.origin !== `http://${req.headers.host}`) why = [403, 'Bad origin'];
+  else if (remoteViewer(req) && !REMOTE_SEND) why = [403, 'Sending only works from a browser on this PC.'];
+  else if (remoteViewer(req) ? !SEND_ORIGINS.has(req.headers.origin) : req.headers.origin !== `${PROTO}://${req.headers.host}`) why = [403, 'Bad origin'];
   else if (!String(req.headers['content-type']).startsWith('application/json')) why = [415, 'Expected JSON'];
   if (why) json(res, why[0], { error: why[1] });
   return !!why;
+}
+
+// Wrong send passwords: after 5 in 5 minutes, nobody can try for 5 minutes.
+let wrongAt = [];
+function unlockRemote(password) {
+  const now = Date.now();
+  wrongAt = wrongAt.filter((t) => now - t < 300e3);
+  if (wrongAt.length >= 5) return { status: 429, error: 'Too many wrong passwords. Try again in a few minutes.' };
+  if (typeof password === 'string' && crypto.timingSafeEqual(digest(password), sendHash)) return null;
+  wrongAt.push(now);
+  console.warn('[send] wrong send password');
+  return { status: 403, error: 'Wrong send password.' };
 }
 
 async function unlock(req, res) {
   if (refuseSend(req, res)) return;
   let body;
   try { body = JSON.parse((await readBody(req, 1024)).toString('utf8')); } catch { return json(res, 400, { error: 'Bad request' }); }
+  if (remoteViewer(req)) {
+    const no = unlockRemote(body?.password);
+    if (no) return json(res, no.status, { error: no.error });
+    const token = randomBytes(32).toString('hex');
+    sendTokens.set(token, { remote: true, at: Date.now() });
+    console.log(`[send] messaging unlocked with the send password from ${req.headers.origin}`);
+    return json(res, 200, { token, epoch: SEND_EPOCH });
+  }
   if (!unlockCode || !secretEqual(body?.code, unlockCode)) {
     return json(res, 403, { error: 'This unlock link was already used. Open the newest link Agent Hub printed in its terminal.' });
   }
   const token = randomBytes(32).toString('hex');
-  sendTokens.add(token);
+  sendTokens.set(token, { remote: false, at: Date.now() });
   console.log(`Messaging unlocked in a browser tab. To unlock another tab, open: ${unlockLink()}`);
   return json(res, 200, { token, epoch: SEND_EPOCH });
 }
 
 async function send(req, res) {
   if (refuseSend(req, res)) return;
-  if (!tokenOk(req.headers['x-agent-hub-token'])) return json(res, 403, { error: 'Bad token' });
+  if (!tokenOk(req.headers['x-agent-hub-token'], remoteViewer(req))) return json(res, 403, { error: 'Messaging is locked in this tab. Unlock it again.' });
   let body;
-  try { body = JSON.parse((await readBody(req, MAX_MESSAGE * 4 + 1024)).toString('utf8')); } catch { return json(res, 400, { error: 'Bad request' }); }
-  const text = typeof body?.text === 'string' ? body.text.trim() : '';
-  if (!text) return json(res, 400, { error: 'Empty message' });
-  if (text.length > MAX_MESSAGE) return json(res, 400, { error: `Messages are limited to ${MAX_MESSAGE} characters` });
-  const s = typeof body.key === 'string' ? claude.sessions.get(body.key) : null;
-  if (!s?.live || !s.info) return json(res, 404, { error: 'That session is not running' });
+  try { body = JSON.parse((await readBody(req, MAX_MESSAGE_BODY)).toString('utf8')); } catch { return json(res, 400, { error: 'Bad request' }); }
+  let msg;
+  try { msg = cleanMessage(body); } catch (e) { return json(res, 400, { error: e.message }); }
+  const key = typeof body.key === 'string' ? body.key : '';
+  // A key of a reporting machine's session, as the dashboard got it.
+  const remote = outbox && hub.snapshot().find((a) => a.key === key);
+  // Only possible with a machine named like a collector's key prefix ("codex"): never guess.
+  if (remote && sources.snapshot().some((a) => a.key === key)) return json(res, 409, { error: 'Two sessions share this key. Rename that machine in the keys file.' });
+  if (remote) {
+    const r = remote.canMessage
+      ? await outbox.send(remote.machine, { key: key.slice(remote.machine.length + 1), ...msg })
+      : { ok: false, status: 404, error: outbox.refusal(remote.machine) || 'That session is not running, or can\'t take messages' };
+    console.log(`[send] ${r.ok ? 'delivered a message to' : 'could not message'} a session on ${remote.machine}`);
+    return r.ok ? json(res, 200, { ok: true }) : json(res, r.status, { error: r.error });
+  }
+  if (remoteViewer(req)) return json(res, 403, { error: 'From here you can only message machines that report to this hub.' });
   try {
-    await sendToSession(DIR.sessions, s.info, text);
+    await sources.message(key, msg);
     return json(res, 200, { ok: true });
   } catch (e) {
-    return json(res, 502, { error: e.message });
+    return json(res, e.status || 502, { error: e.detail ? `${e.message} ${e.detail}` : e.message });
   }
 }
 
@@ -350,7 +427,8 @@ function handle(req, res) {
   if (req.url === '/healthz') return json(res, 200, { ok: true });
   // No framing by other sites (clickjacking the message box).
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  // Only this server's own scripts run, so a mistake in escaping can't reach the message box.
+  res.setHeader('Content-Security-Policy', "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   if (!viewerAllowed(req)) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Agent Hub", charset="UTF-8"' }).end('Login required');
     return;
@@ -383,6 +461,7 @@ function handle(req, res) {
 
 const MAX_BODY = 16 * 1024 * 1024;      // compressed
 const MAX_INFLATED = 32 * 1024 * 1024;
+const MAX_INBOX = 256 * 1024;           // a reporter's /inbox request: a few delivery results
 const gunzip = promisify(zlib.gunzip);
 const rejectedAt = new Map(); // remote address -> last time a bad key was logged
 
@@ -401,7 +480,8 @@ function readBody(req, limit) {
 }
 
 async function ingest(req, res) {
-  if (req.method !== 'POST' || new URL(req.url, 'http://x').pathname !== '/ingest') return json(res, 404, { error: 'Not found' });
+  const route = new URL(req.url, 'http://x').pathname;
+  if (req.method !== 'POST' || !(route === '/ingest' || (route === '/inbox' && outbox))) return json(res, 404, { error: 'Not found' });
   const entry = keyring.match(/^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1]);
   if (!entry) {
     const from = req.socket.remoteAddress;
@@ -413,10 +493,12 @@ async function ingest(req, res) {
     return json(res, 401, { error: 'Unknown machine key' });
   }
   try {
-    let buf = await readBody(req, MAX_BODY);
-    if (/gzip/i.test(req.headers['content-encoding'] || '')) buf = await gunzip(buf, { maxOutputLength: MAX_INFLATED });
-    const r = hub.ingest(entry, JSON.parse(buf.toString('utf8')));
-    return json(res, r.status, r.body);
+    const inbox = route === '/inbox';
+    let buf = await readBody(req, inbox ? MAX_INBOX : MAX_BODY);
+    if (/gzip/i.test(req.headers['content-encoding'] || '')) buf = await gunzip(buf, { maxOutputLength: inbox ? MAX_INBOX : MAX_INFLATED });
+    const body = JSON.parse(buf.toString('utf8'));
+    const r = inbox ? await outbox.poll(entry, body, (fn) => res.on('close', fn)) : hub.ingest(entry, body);
+    if (!res.destroyed) json(res, r.status, r.body);
   } catch (e) {
     return json(res, e.status || 400, { error: e.status ? e.message : 'Unreadable report' });
   }
@@ -437,16 +519,17 @@ function onListenError(what, port) {
 sources.start();
 procs.start();
 reporter?.start();
+if (reporter && ACCEPT) new Inbox({ reporter, deliver: (key, msg) => sources.message(key, msg) }).start();
+if (MESSAGING) { sweepImages(); setInterval(() => sweepImages(), 3600e3).unref(); }
 hub?.start();
 
 if (HUB) {
   const port = env.AGENT_HUB_INGEST_PORT === '0' ? 0 : Number(env.AGENT_HUB_INGEST_PORT) || 4318;
   const host = env.AGENT_HUB_INGEST_HOST || '0.0.0.0';
-  const tls = env.AGENT_HUB_TLS_CERT || env.AGENT_HUB_TLS_KEY;
-  if (tls && !(env.AGENT_HUB_TLS_CERT && env.AGENT_HUB_TLS_KEY)) die('--tls-cert and --tls-key go together.');
+  const tls = !!TLS_CERT;
   const handler = (req, res) => ingest(req, res).catch((e) => { console.error('[ingest]', e.message); if (!res.headersSent) json(res, 500, { error: 'Internal error' }); });
   const server = tls
-    ? https.createServer({ cert: fs.readFileSync(env.AGENT_HUB_TLS_CERT), key: fs.readFileSync(env.AGENT_HUB_TLS_KEY) }, handler)
+    ? https.createServer(tlsOptions(), handler)
     : http.createServer(handler);
   server.requestTimeout = 60e3;
   server.on('error', onListenError('The hub ingest port', port));
@@ -461,26 +544,28 @@ if (HUB) {
 
 if (!HEADLESS) {
   // A bad request must never take the dashboard down for everyone.
-  const server = http.createServer((req, res) => {
+  const onRequest = (req, res) => {
     try {
       handle(req, res);
     } catch (e) {
       console.error('[http]', e.message);
       if (!res.headersSent) res.writeHead(400).end('Bad request');
     }
-  });
+  };
+  const server = DASHBOARD_TLS ? https.createServer(tlsOptions(), onRequest) : http.createServer(onRequest);
   server.on('error', onListenError('Agent Hub', PORT));
   server.listen(PORT, HOST, () => {
     const port = server.address().port;
     allowedHosts = new Set(['127.0.0.1', 'localhost', '[::1]', HOST.includes(':') ? `[${HOST}]` : HOST]
       .map((h) => `${h}:${port}`.toLowerCase()).concat(EXTRA_HOSTS));
-    url = listenUrl('http', HOST, port);
+    url = listenUrl(PROTO, HOST, port);
     console.log(`Agent Hub running at ${url}  (Ctrl+C to stop)`);
-    if (!LOOPBACK && VIEWER_PASSWORD) console.warn('  The viewer password is sent in clear text unless a TLS proxy or VPN carries it.');
-    if (SEND_REQUESTED && !SEND_ON) console.warn('--allow-send is ignored unless Agent Hub listens on a loopback address.');
+    if (!LOOPBACK && VIEWER_PASSWORD && !DASHBOARD_TLS) console.warn('  The viewer password is sent in clear text unless a TLS proxy or VPN carries it.');
+    if (SEND_REQUESTED && !SEND_ON) console.warn('--allow-send is ignored unless Agent Hub listens on a loopback address, or --send-origin and a send password are set (hub only).');
+    if (REMOTE_SEND) console.log(`Messages to reporting machines can be sent from ${[...SEND_ORIGINS].join(', ')} with the send password.`);
     const open = process.argv.includes('--open') || env.AGENT_HUB_OPEN === '1';
-    const link = SEND_ON ? unlockLink() : url;
-    if (SEND_ON) {
+    const link = SEND_ON && LOOPBACK ? unlockLink() : url;
+    if (SEND_ON && LOOPBACK) {
       console.log(open
         ? 'Messaging is on (--allow-send). The tab opened now can send; later tabs need the link printed after it unlocks.'
         : `Messaging is on (--allow-send). Open this one-use link to send from a tab: ${link}`);

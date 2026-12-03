@@ -39,6 +39,7 @@ const state = {
   sendEpoch: null,           // id of the server run when it was started with --allow-send, else null
   sendToken: null,           // this tab's send token, once unlocked
   unlockError: '',
+  sendOrigins: null,         // remote viewer of a hub that allows sending: https addresses it works from
 };
 
 // --allow-send: the CLI opens (or prints) a one-use link with #send=<code>. Take the code out of the
@@ -63,11 +64,12 @@ const tabSend = {
   set: (v) => { try { sessionStorage.setItem('hub.send', JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 
-async function unlockSending() {
+// With the one-use code from the link or, for a remote browser, the send password.
+async function unlockSending(password) {
   const code = unlockCode;
   unlockCode = null;
   try {
-    const r = await fetch('/api/send/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const r = await fetch('/api/send/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(password ? { password } : { code }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     tabSend.set({ token: d.token, epoch: d.epoch });
@@ -243,7 +245,7 @@ function renderMachines() {
     <div class="other machine ${state.machine === m.id ? 'on' : ''}" data-machine="${esc(m.id)}" title="${esc(m.local ? 'This PC' : `${m.host || ''} · agent-hub-ui ${m.version || '?'}`)}">
       <span class="dot ${!m.online ? '' : liveOn(m.id) ? 's-working' : 's-idle'}"></span>
       <div><div class="nm">${esc(m.name)}${m.local ? ' <span class="tag">this PC</span>' : ''}${m.outdated ? ` <span class="tag warn" title="This machine runs agent-hub-ui ${esc(m.version || '(unknown version)')}. Update it: older reporters can't let this hub keep prompt text out of names and tool summaries when it lowers their sharing level.">update</span>` : ''}</div>
-      <div class="m">${liveOn(m.id)} running${m.local ? '' : ` · ${esc(m.share || '')}`}${m.online ? '' : ` · offline, last seen <span data-since="${Number(m.lastSeen) || 0}"></span> ago`}</div></div>
+      <div class="m">${liveOn(m.id)} running${m.local ? '' : ` · ${esc(m.share || '')}${m.messages ? ' · messages' : ''}`}${m.online ? '' : ` · offline, last seen <span data-since="${Number(m.lastSeen) || 0}"></span> ago`}</div></div>
     </div>`).join('');
 }
 
@@ -253,8 +255,8 @@ function renderReporting() {
   el.hidden = !r;
   if (!r) return;
   el.className = `reporting ${r.state === 'ok' ? 'ok' : r.state === 'error' ? 'err' : ''}`;
-  el.textContent = `Reporting to ${r.to.replace(/^https?:\/\//, '')} · ${r.share}`;
-  el.title = r.state === 'error' ? r.error : `This PC sends its agents' activity to a hub at the "${r.share}" level.`;
+  el.textContent = `Reporting to ${r.to.replace(/^https?:\/\//, '')} · ${r.share}${r.accept ? ' · accepts messages' : ''}`;
+  el.title = r.state === 'error' ? r.error : `This PC sends its agents' activity to a hub at the "${r.share}" level.${r.accept ? ' That hub may send messages to sessions here.' : ''}`;
 }
 
 function visibleOthers() {
@@ -621,8 +623,12 @@ function renderDetail() {
 // Message box for agent `a` (or none) in `host`; used by the detail panel and the canvas chat panel.
 // Rebuilt only when the agent or what it shows changes, so a half-typed message survives updates.
 function renderCompose(host, a) {
-  const mode = !a || a.parent || !a.canMessage ? 'none' : state.sendToken ? 'form' : state.sendEpoch ? 'locked' : 'off';
-  const sig = `${mode}:${a?.key || ''}:${state.unlockError}`;
+  // A remote viewer can message reporting machines only, after typing the send password.
+  const mode = !a || a.parent || !a.canMessage || (state.sendOrigins && !a.remote) ? 'none'
+    : state.sendToken ? 'form'
+    : state.sendOrigins ? (state.sendOrigins.includes(location.origin) ? 'password' : 'elsewhere')
+    : state.sendEpoch ? 'locked' : 'off';
+  const sig = `${mode}:${a?.key || ''}:${state.unlockError}:${a?.share || ''}`;
   if (host.dataset.sig === sig) return;
   host.dataset.sig = sig;
   host.dataset.key = a?.key || '';
@@ -630,10 +636,21 @@ function renderCompose(host, a) {
   host.innerHTML = mode === 'form'
     ? `<form class="compose-form">
         <textarea rows="2" maxlength="20000" placeholder="Message this session… (Enter to send, Shift+Enter for a new line)"></textarea>
-        <div class="compose-row"><span class="compose-msg"></span><button class="btn" type="submit">Send</button></div>
+        <div class="compose-imgs"></div>
+        <div class="compose-row"><span class="compose-msg">${a.remote && a.share !== 'full' ? `${esc(a.machine)} shares only ${esc(a.share)}, so its replies won't show here.` : ''}</span>
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+          <button class="btn compose-attach" type="button" title="Attach images (or paste or drop them here)">Image</button><button class="btn" type="submit">Send</button></div>
       </form>`
     : mode === 'off'
-      ? '<div class="compose-msg">To message this session from here, start Agent Hub with <code>--allow-send</code>.</div>'
+      ? state.projectsOn
+        ? '<div class="compose-msg">To message this session from here, start Agent Hub with <code>--allow-send</code>.</div>'
+        : '<div class="compose-msg">Messages can only be sent from a browser on the hub PC.</div>'
+      : mode === 'password'
+      ? `<form class="unlock-form"><div class="compose-row"><input type="password" autocomplete="current-password" placeholder="Send password" aria-label="Send password">
+          <button class="btn" type="submit">Unlock sending</button></div>
+          <div class="compose-msg ${state.unlockError ? 'err' : ''}">${esc(state.unlockError)}</div></form>`
+      : mode === 'elsewhere'
+      ? `<div class="compose-msg">To send messages, open this dashboard at ${state.sendOrigins.map((o) => `<a href="${esc(safeUrl(o))}">${esc(o)}</a>`).join(' or ')}.</div>`
       : mode === 'locked'
         ? `<div class="compose-msg ${state.unlockError ? 'err' : ''}">${state.unlockError
           ? esc(state.unlockError)
@@ -641,12 +658,45 @@ function renderCompose(host, a) {
         : '';
 }
 
+// Images waiting in a message box, as { b64, url }. The server checks them again (attachments.js).
+const MAX_IMAGES = 4;
+const MAX_IMAGES_BYTES = 8 * 1024 * 1024;
+const formImages = new WeakMap();
+const imagesOf = (form) => formImages.get(form) || [];
+function setImages(form, list) {
+  formImages.set(form, list);
+  form.querySelector('.compose-imgs').innerHTML = list.map((x, i) => `<button type="button" data-img="${i}" title="Remove"><img src="${esc(x.url)}" alt="attached image"></button>`).join('');
+}
+const readImage = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve({ url: r.result, b64: String(r.result).split(',')[1] || '', size: file.size });
+  r.onerror = () => reject(new Error('Could not read that image'));
+  r.readAsDataURL(file);
+});
+async function addImages(form, files) {
+  const msg = form.querySelector('.compose-msg');
+  try {
+    const list = [...files].filter((f) => /^image[/](png|jpeg|gif|webp)$/.test(f.type));
+    if (list.length < files.length) throw new Error('Only PNG, JPEG, GIF and WebP images can be sent');
+    const all = [...imagesOf(form), ...await Promise.all(list.map(readImage))];
+    if (all.length > MAX_IMAGES) throw new Error(`Up to ${MAX_IMAGES} images per message`);
+    if (all.reduce((n, x) => n + x.size, 0) > MAX_IMAGES_BYTES) throw new Error(`Images are limited to ${MAX_IMAGES_BYTES / 1048576} MB per message`);
+    setImages(form, all);
+    msg.className = 'compose-msg';
+    msg.textContent = '';
+  } catch (e) {
+    msg.classList.add('err');
+    msg.textContent = e.message;
+  }
+}
+
 async function sendMessage(form) {
   const key = form.closest('[data-key]')?.dataset.key;
   const box = form.querySelector('textarea');
   const msg = form.querySelector('.compose-msg');
   const text = box.value.trim();
-  if (!key || !text || form.classList.contains('busy')) return;
+  const images = imagesOf(form);
+  if (!key || (!text && !images.length) || form.classList.contains('busy')) return;
   form.classList.add('busy');
   msg.className = 'compose-msg';
   msg.textContent = 'Sending…';
@@ -654,11 +704,17 @@ async function sendMessage(form) {
     const r = await fetch('/api/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Agent-Hub-Token': state.sendToken },
-      body: JSON.stringify({ key, text }),
+      body: JSON.stringify({ key, text, images: images.map((x) => x.b64) }),
     });
     const d = await r.json().catch(() => ({}));
+    if (r.status === 403 && /locked in this tab/.test(d.error)) { // the token expired
+      tabSend.set(null);
+      state.sendToken = null;
+      state.unlockError = d.error;
+    }
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     box.value = '';
+    setImages(form, []);
     // The socket gives no delivery receipt; the transcript does, as a YOU · HUB timeline entry.
     msg.textContent = 'Sent. It appears in the timeline once the session takes it.';
   } catch (e) {
@@ -726,6 +782,7 @@ function connect() {
     for (const [k, evs] of Object.entries(d.events)) addEvents(k, evs);
     state.others = d.others || [];
     state.sendEpoch = d.send || null;
+    state.sendOrigins = d.sendOrigins || null;
     const saved = tabSend.get();
     state.sendToken = state.sendEpoch && saved?.epoch === state.sendEpoch ? saved.token : null;
     if (unlockCode && state.sendEpoch && !state.sendToken) unlockSending();
@@ -797,9 +854,42 @@ document.addEventListener('click', (ev) => {
 });
 
 document.addEventListener('submit', (ev) => {
+  if (ev.target.matches('.unlock-form')) {
+    ev.preventDefault();
+    const password = ev.target.querySelector('input').value;
+    if (password) unlockSending(password);
+    return;
+  }
   if (!ev.target.matches('.compose-form')) return;
   ev.preventDefault();
   sendMessage(ev.target);
+});
+document.addEventListener('click', (ev) => {
+  const form = ev.target.closest('.compose-form');
+  if (!form) return;
+  if (ev.target.closest('.compose-attach')) form.querySelector('input[type=file]').click();
+  const img = ev.target.closest('[data-img]');
+  if (img) setImages(form, imagesOf(form).filter((_, i) => i !== Number(img.dataset.img)));
+});
+document.addEventListener('change', (ev) => {
+  if (!ev.target.matches('.compose-form input[type=file]')) return;
+  addImages(ev.target.form, [...ev.target.files]);
+  ev.target.value = '';
+});
+document.addEventListener('paste', (ev) => {
+  const files = [...(ev.clipboardData?.files || [])];
+  // Text copied from some apps carries a picture of itself along; that's pasted as text.
+  if (!files.length || ev.clipboardData.types.includes('text/plain') || !ev.target.matches?.('.compose-form textarea')) return;
+  ev.preventDefault();
+  addImages(ev.target.form, files);
+});
+// A file dropped beside the box must not navigate this (unlocked) tab away.
+document.addEventListener('dragover', (ev) => { if (ev.dataTransfer?.types.includes('Files')) ev.preventDefault(); });
+document.addEventListener('drop', (ev) => {
+  if (!ev.dataTransfer?.files.length) return;
+  ev.preventDefault();
+  const form = ev.target.closest('.compose')?.querySelector('.compose-form');
+  if (form) addImages(form, [...ev.dataTransfer.files]);
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || !ev.target.matches('.compose-form textarea')) return;

@@ -67,7 +67,7 @@ const AGENT = shape({
   key: [M, S], sessionId: [M, S], pid: [M, num], live: [M, bool], kind: [M, S], project: [M, S],
   model: [M, S], version: [M, S], status: [M, oneOf(STATUSES, 'offline')], rawStatus: [M, S], now: [M, now],
   outTokens: [M, count], cost: [M, num], context: [M, count], toolCount: [M, count],
-  startedAt: [M, num], lastAt: [M, num], job: [M, JOB], subagents: [M, list(SUB, 100)],
+  startedAt: [M, num], lastAt: [M, num], canMessage: [M, bool], job: [M, JOB], subagents: [M, list(SUB, 100)],
   name: [A, S], title: [A, str(2000)], branch: [A, S], todos: [A, list(TODO, 100)], prs: [A, list(PR, 50)],
   cwd: [F, str(1000)], lastSay: [F, SAY], lastPrompt: [F, str(400)], nameFromPrompt: [F, bool],
 });

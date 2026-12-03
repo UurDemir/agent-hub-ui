@@ -13,5 +13,14 @@ export class Sources extends EventEmitter {
 
   start() { for (const c of this.collectors) c.start(); }
   snapshot() { return this.collectors.flatMap((c) => c.snapshot()); }
+  // Hands a message ({ text, images: [base64] }) to a session; throws if it can't take one.
+  async message(key, msg) {
+    for (const c of this.collectors) {
+      if (!c.message || !c.snapshot().some((a) => a.key === key)) continue;
+      if (!c.snapshot().some((a) => a.key === key && a.canMessage)) break;
+      return c.message(key, msg);
+    }
+    throw Object.assign(new Error('That session is not running, or can\'t take messages'), { status: 404 });
+  }
   allEvents(limit) { return Object.assign({}, ...this.collectors.map((c) => c.allEvents(limit))); }
 }

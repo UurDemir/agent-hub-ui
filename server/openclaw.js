@@ -14,8 +14,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
+import { saveImages, withImages } from './attachments.js';
+import { runCli } from './cli.js';
 import { SECRET_KEY, Tail, activity, clip, summaryFields, toolLabel } from './parse.js';
 
 const env = process.env;
@@ -267,8 +270,10 @@ export class OpenClawCollector extends EventEmitter {
   busyTick = false;
 
   // running(): whether an OpenClaw process is seen on this machine (ProcessScanner).
-  constructor({ running = () => false, dir = OPENCLAW_DIR } = {}) {
+  // sender: a CliCheck for `openclaw` when messaging is on, else null.
+  constructor({ running = () => false, dir = OPENCLAW_DIR, sender = null } = {}) {
     super();
+    this.sender = sender;
     this.running = running;
     this.dir = dir;
   }
@@ -285,6 +290,7 @@ export class OpenClawCollector extends EventEmitter {
   }
 
   async tick() {
+    this.sender?.refresh();
     if (this.busyTick) return;
     this.busyTick = true;
     try {
@@ -466,6 +472,18 @@ export class OpenClawCollector extends EventEmitter {
     return out;
   }
 
+  canMessage(s) { return this.gatewayUp && !!this.sender?.ready && !this.parentOf(s); }
+
+  // Through OpenClaw's own CLI, which finds the gateway and its credentials itself (they are never
+  // read here). `deliver: false`: the reply stays in the session and isn't sent to the chat it
+  // belongs to. The agent can still use its own messaging tools.
+  async message(key, { text, images }) {
+    const s = [...this.sessions.values()].find((x) => this.keyOf(x) === key);
+    if (!s || !this.canMessage(s)) throw Object.assign(new Error('That session is not running'), { status: 404 });
+    const params = { sessionKey: s.sessionKey, message: withImages(text, saveImages(images)), idempotencyKey: randomUUID(), deliver: false };
+    await runCli(this.sender.ready, ['gateway', 'call', 'chat.send', '--json', `--params=${JSON.stringify(params)}`], { name: 'OpenClaw', timeout: 18e3 });
+  }
+
   status(s) {
     if (!this.gatewayUp) return 'offline';
     const { tr } = s;
@@ -501,7 +519,7 @@ export class OpenClawCollector extends EventEmitter {
       pid: null,
       live: this.gatewayUp,
       kind: 'openclaw',
-      canMessage: false,
+      canMessage: this.canMessage(s),
       name: given || derived || `${s.agentId} session`,
       nameFromPrompt: !given && !!derived,
       title: given,

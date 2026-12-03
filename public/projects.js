@@ -29,13 +29,20 @@ const fmtSize = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, 
 /* ---------- tiny markdown renderer (input is escaped first) ---------- */
 
 function inlineMd(s) {
-  return esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  // Code spans and link targets are set aside so a * inside them (globs, URLs) isn't read as emphasis.
+  const kept = [];
+  const keep = (html) => `\0${kept.push(html) - 1}\0`;
+  return esc(String(s ?? '').replaceAll('\0', ''))
+    .replace(/`([^`]+)`/g, (_, code) => keep(`<code>${code}</code>`))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s\0]+)\)/g, (_, label, url) => `${keep(`<a href="${url}" target="_blank" rel="noopener">`)}${label}${keep('</a>')}`)
+    .replace(/\*\*(?!\s)([^*]*[^*\s])\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\s](?:[^*]*[^*\s])?)\*(?![*\w])/g, '$1<i>$2</i>')
+    .replace(/\0(\d+)\0/g, (_, n) => kept[n]);
 }
 
+const LIST_ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
+
+// Line breaks inside a paragraph stay as newlines: normal text flow folds them, the chat panel shows them.
 function md(src) {
   const lines = String(src || '').replace(/\r/g, '').split('\n');
   const out = [];
@@ -62,28 +69,31 @@ function md(src) {
       out.push(`<table class="md-table">${body.map((r, n) => `<tr>${cells(r).map((c) => (n === 0 ? `<th>${inlineMd(c)}</th>` : `<td>${inlineMd(c)}</td>`)).join('')}</tr>`).join('')}</table>`);
       continue;
     }
-    if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d/.test(line);
+    if (LIST_ITEM.test(line)) {
       const items = [];
-      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-        const depth = Math.min(3, Math.floor(/^\s*/.exec(lines[i])[0].length / 2));
-        items.push(`<li style="margin-left:${depth * 16}px">${inlineMd(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''))}</li>`);
+      while (i < lines.length) {
+        const m = LIST_ITEM.exec(lines[i]);
+        if (m) items.push({ depth: Math.min(3, Math.floor(m[1].length / 2)), num: m[3], text: [m[4]] });
+        else if (/^\s{2,}\S/.test(lines[i]) && !/^\s*(```|~~~|>|\|)/.test(lines[i])) items.at(-1).text.push(lines[i].trim());
+        else if (lines[i].trim() || !LIST_ITEM.test(lines[i + 1] ?? '')) break;
         i++;
       }
-      out.push(`<${ordered ? 'ol' : 'ul'} class="md-list">${items.join('')}</${ordered ? 'ol' : 'ul'}>`);
+      // Each item keeps the number it was written with: a list is often split by headings or code.
+      const tag = items.some((it) => it.num) ? 'ol' : 'ul';
+      out.push(`<${tag} class="md-list">${items.map((it) => `<li${it.num ? ` value="${it.num}"` : ''} style="margin-left:${it.depth * 16}px;list-style-type:${it.num ? 'decimal' : 'disc'}">${inlineMd(it.text.join('\n'))}</li>`).join('')}</${tag}>`);
       continue;
     }
     if (/^\s*>/.test(line)) {
       const q = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote>${inlineMd(q.join(' '))}</blockquote>`);
+      out.push(`<blockquote>${inlineMd(q.join('\n'))}</blockquote>`);
       continue;
     }
     if (!line.trim()) { i++; continue; }
     const p = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*```|\s*~~~|\s*([-*+]|\d+[.)])\s+|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*```|\s*~~~|\s*([-*+]|\d{1,9}[.)])\s+|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
     if (!p.length) p.push(lines[i++]);
-    out.push(`<p>${inlineMd(p.join(' '))}</p>`);
+    out.push(`<p>${inlineMd(p.join('\n'))}</p>`);
   }
   return out.join('');
 }

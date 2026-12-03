@@ -301,7 +301,12 @@ h2 { font: 600 12px var(--mono); letter-spacing: .1em; text-transform: uppercase
 }
 .compose textarea:focus { outline: none; border-color: var(--dim); }
 .compose-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.compose-row .btn { margin-left: auto; }
+.compose-row .compose-msg { flex: 1; }
+.unlock-form input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 8px; font: 12px var(--mono); }
+.compose-imgs { display: flex; gap: 6px; flex-wrap: wrap; }
+.compose-imgs button { margin-top: 6px; padding: 0; border: 1px solid var(--line2); border-radius: 4px; background: none; cursor: pointer; overflow: hidden; line-height: 0; }
+.compose-imgs button:hover { border-color: var(--c-error); }
+.compose-imgs img { height: 44px; max-width: 90px; object-fit: cover; }
 .compose-msg { font: 11px var(--mono); color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .compose-msg.err { color: var(--c-error); }
 .compose-msg code { color: var(--muted); }
@@ -637,12 +642,23 @@ main#view-canvas { position: fixed; inset: var(--top, 64px) 0 0 0; padding: 0; g
 .fl-file b { color: var(--muted); }
 .fl-file u { text-decoration: none; color: var(--c-edit); }
 .fl-chat { display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 330px); overflow: auto; }
+.fl-chat > * { flex: none; }
 .fl-panel .compose { margin-top: 10px; padding: 10px 0 0; border-bottom: 0; border-top: 1px solid rgba(140, 170, 220, .18); }
 .fl-panel .compose textarea { background: rgba(0, 0, 0, .3); border-color: rgba(140, 170, 220, .18); font-size: 12.5px; }
 .fl-panel:has(.compose) .fl-chat { max-height: calc(100vh - 430px); }
-.fl-c-msg { padding: 6px 8px; border-radius: 6px; background: rgba(255, 255, 255, .03); color: var(--text); white-space: pre-wrap; word-break: break-word; font-family: var(--sans); font-size: 12.5px; }
-.fl-c-msg b { font: 600 10.5px var(--mono); letter-spacing: .08em; color: var(--done); margin-right: 4px; }
-.fl-c-msg.prompt b { color: var(--text); }
+.fl-c-msg { padding: 6px 8px; border-radius: 6px; background: rgba(255, 255, 255, .03); color: var(--text); word-break: break-word; font-family: var(--sans); font-size: 12.5px; }
+.fl-c-who { font: 600 10.5px var(--mono); letter-spacing: .08em; color: var(--done); margin-bottom: 2px; }
+.fl-c-msg.prompt .fl-c-who { color: var(--text); }
+.fl-c-msg .md { font-size: 12.5px; line-height: 1.5; }
+.fl-c-msg .md > :first-child { margin-top: 0; }
+.fl-c-msg .md > :last-child { margin-bottom: 0; }
+.fl-c-msg .md p, .fl-c-msg .md li, .fl-c-msg .md blockquote { white-space: pre-wrap; }
+.fl-c-msg .md .md-h { margin: 10px 0 4px; font-size: 13px; color: var(--text); }
+.fl-c-msg .md h3.md-h { font-size: 14px; }
+.fl-c-msg .md code { font-size: 11.5px; padding: 1px 4px; background: rgba(255, 255, 255, .08); overflow-wrap: anywhere; }
+.fl-c-msg .md .md-code { margin: 6px 0; padding: 8px 10px; font-size: 11.5px; }
+.fl-c-msg .md .md-list { padding-left: 24px; }
+.fl-c-msg .md .md-table { font-size: 11.5px; word-break: normal; }
 .fl-c-tool { display: flex; align-items: center; gap: 6px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fl-c-tool i { font-style: normal; }
 .fl-c-tool .ok { color: var(--working); }

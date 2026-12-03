@@ -17,10 +17,10 @@ Options:
                              Transcripts contain your code and prompts, so keep it local.
                              Any other address needs --viewer-password.
       --no-open              Don't open the browser
-      --allow-send           Let the dashboard send messages to running Claude Code
-                             sessions on this PC (through Claude Code's local messaging
-                             socket). Only the opened tab can send; more tabs need the
-                             one-use link printed in the terminal
+      --allow-send           Let the dashboard send messages and images to running sessions
+                             (Claude Code, Codex, opencode, OpenClaw) on this PC and, with
+                             --hub, on machines that accept them. Only the opened tab can
+                             send; more tabs need the one-use link printed in the terminal
   -v, --version              Print the version
   -h, --help                 Show this help
 
@@ -36,11 +36,15 @@ Report this machine's agents to a hub (off unless --report-to is given):
                                          full paths
       --allow-http           Allow a plain http:// hub that isn't on this machine
                              (only on a network that is already encrypted, like a VPN)
+      --accept-messages      Let the hub's dashboard send messages and images to sessions on
+                             this machine. Off by default: whoever controls the hub can then
+                             instruct your agents. Needs an https:// hub; the hub also needs
+                             --allow-send and "messages": true in this machine's keys entry
       --headless             Report without serving this machine's own dashboard
 
 Run a hub that shows agents from many machines:
       --hub                  Accept reports from the machines in the keys file
-      --hub-keys <file>      Keys file: { "machines": [{ "name", "sha256", "share"? }] }
+      --hub-keys <file>      Keys file: { "machines": [{ "name", "sha256", "share"?, "messages"? }] }
                              Re-read on change; remove an entry to revoke a machine.
                              (or put the same JSON in $AGENT_HUB_MACHINES, e.g. in a container)
       --new-key <name>       Print a new machine key and its keys-file entry, then exit
@@ -55,6 +59,14 @@ Run a hub that shows agents from many machines:
                              (or set $AGENT_HUB_VIEWER_PASSWORD)
       --viewer-password-file <f>
                              The same, read from a file ($AGENT_HUB_VIEWER_PASSWORD_FILE)
+      --dashboard-tls        Serve the dashboard over HTTPS too, with --tls-cert/--tls-key
+      --send-origin <url>    With --allow-send: also send from remote browsers that open the
+                             dashboard at this https:// address (repeatable, or
+                             $AGENT_HUB_SEND_ORIGINS), only to machines that accept messages.
+                             Needed for a hub on a NAS or in a container
+      --send-password-file <f>
+                             File holding the password such a browser unlocks sending with
+                             (or set $AGENT_HUB_SEND_PASSWORD; at least 12 characters)
       --data-dir <dir>       Keep the hub's machines, sessions and History here across
                              restarts ($AGENT_HUB_DATA_DIR; the container uses /data)
       --retain-days <n>      Keep ended sessions and silent machines this long (default 7)
@@ -85,6 +97,7 @@ Reads Claude Code's state from ~/.claude (or $CLAUDE_CONFIG_DIR). Never writes t
 const args = process.argv.slice(2);
 const allowed = [];
 const notify = [];
+const origins = [];
 let open = true;
 const SERVICE_ACTIONS = ['--install-service', '--uninstall-service', '--service-status', '--print-service'];
 const service = [...new Set(args.filter((a) => SERVICE_ACTIONS.includes(a)))];
@@ -113,6 +126,10 @@ for (let i = 0; i < args.length; i++) {
     case '--report-to': process.env.AGENT_HUB_REPORT_TO = value(); break;
     case '--report-key-file': process.env.AGENT_HUB_REPORT_KEY_FILE = value(); break;
     case '--share': process.env.AGENT_HUB_SHARE = value(); break;
+    case '--send-origin': origins.push(value()); break;
+    case '--send-password-file': process.env.AGENT_HUB_SEND_PASSWORD_FILE = value(); break;
+    case '--dashboard-tls': process.env.AGENT_HUB_DASHBOARD_TLS = '1'; break;
+    case '--accept-messages': process.env.AGENT_HUB_ACCEPT_MESSAGES = '1'; break;
     case '--allow-http': process.env.AGENT_HUB_ALLOW_HTTP = '1'; break;
     case '--headless': process.env.AGENT_HUB_HEADLESS = '1'; break;
     case '--hub': process.env.AGENT_HUB_HUB = '1'; break;
@@ -161,6 +178,7 @@ if (service.length) {
   process.exitCode = runService(service[0], { args, env: startEnv });
 } else {
   if (allowed.length) process.env.AGENT_HUB_ALLOWED_HOSTS = [process.env.AGENT_HUB_ALLOWED_HOSTS, ...allowed].filter(Boolean).join(',');
+  if (origins.length) process.env.AGENT_HUB_SEND_ORIGINS = [process.env.AGENT_HUB_SEND_ORIGINS, ...origins].filter(Boolean).join(',');
   if (notify.length) process.env.AGENT_HUB_NOTIFY = [process.env.AGENT_HUB_NOTIFY, ...notify].filter(Boolean).join(' ');
   if (open && process.env.AGENT_HUB_HEADLESS !== '1') process.env.AGENT_HUB_OPEN = '1';
   await import('../server/index.js');

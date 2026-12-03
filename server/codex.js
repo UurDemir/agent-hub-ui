@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { saveImages, withImages } from './attachments.js';
+import { runCli } from './cli.js';
 import { Tail, activity, clip, summaryFields, toolLabel } from './parse.js';
 
 const ROOT = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -337,8 +339,10 @@ export class CodexCollector extends EventEmitter {
 
   // running(): whether a Codex process is seen on this machine (ProcessScanner), to tell a lock
   // left behind by a crash from an idle session.
-  constructor({ running = () => false, dir = CODEX_DIR } = {}) {
+  // sender: a CliCheck for `codex` when messaging is on, else null.
+  constructor({ running = () => false, dir = CODEX_DIR, sender = null } = {}) {
     super();
+    this.sender = sender;
     this.running = running;
     this.dir = dir;
   }
@@ -351,6 +355,7 @@ export class CodexCollector extends EventEmitter {
   }
 
   tick() {
+    this.sender?.refresh();
     try {
       if (this.ticks % 2 === 0) this.scanLocks();
       for (const th of this.threads.values()) if (th.live || this.ticks % 5 === 0) this.pump(th);
@@ -512,6 +517,15 @@ export class CodexCollector extends EventEmitter {
     return tops.map((th) => this.summarize(th, subs.get(th.id) || []));
   }
 
+  // `codex queue` (Codex 0.150+; codex-rs/cli/src/queue_cmd.rs) hands the text to the open session:
+  // it starts a turn within about 10 s, or when the current one ends. Codex writes its own queue.
+  async message(key, { text, images }) {
+    const th = this.threads.get(key.slice('codex:'.length));
+    const cmd = this.sender?.ready;
+    if (!th?.live || !cmd) throw Object.assign(new Error('That session is not running'), { status: 404 });
+    await runCli(cmd, ['queue', '--thread', th.id, `--message=${withImages(text, saveImages(images))}`], { name: 'Codex', timeout: 18e3 });
+  }
+
   status(th) {
     const { tr } = th;
     if (!th.live) return 'offline';
@@ -534,7 +548,7 @@ export class CodexCollector extends EventEmitter {
       pid: null,
       live: th.live,
       kind: 'codex',
-      canMessage: false,
+      canMessage: th.live && !!this.sender?.ready,
       name: name || tr.firstPrompt || path.basename(cwd) || th.id.slice(0, 8),
       nameFromPrompt: !name && !!tr.firstPrompt,
       title: name,

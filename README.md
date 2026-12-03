@@ -24,7 +24,7 @@ It starts on http://127.0.0.1:4317 and opens your browser. Stop it with Ctrl+C.
 | `--port <port>` | Use another port (default 4317) |
 | `--no-open` | Don't open the browser |
 | `--host <host>` | Address to bind (default `127.0.0.1`; keep it local, transcripts contain your code. Any other address needs `--viewer-password`) |
-| `--allow-send` | Let the dashboard send messages to running Claude Code sessions (see [Messaging sessions](#messaging-sessions)) |
+| `--allow-send` | Let the dashboard send messages to running sessions (see [Messaging sessions](#messaging-sessions)) |
 
 To keep it around, install it globally with `npm install -g agent-hub-ui` and run `agent-hub`.
 
@@ -52,7 +52,7 @@ From a clone, use `npm start` (or `npm run open` to also open the browser). Ther
   Credentials in MCP commands, env vars and headers are hidden. The API only reads paths of projects Claude Code already knows about.
 - **History** (`#/history`): past sessions, grouped by day, with full-text search over your prompts and replies. Open one to read its timeline and the files it changed. On a hub it also lists the ended sessions machines reported, with what each machine shared. This PC's own transcripts are only listed for someone viewing on this PC.
 - **Usage** (`#/usage`): tokens and estimated cost per day, project and model over the last 7, 30 or 90 days, from your Claude Code transcripts (costs use the per-model rates Claude Code records). On a hub, also tokens and cost per reporting machine.
-- **Messaging** (optional, `--allow-send`): a message box in the detail panel and in the Canvas chat panel sends text to a running session. See below.
+- **Messaging** (optional, `--allow-send`): a message box in the detail panel and in the Canvas chat panel sends text and images to a running session, on this PC or on a machine that accepts messages. See below.
 - **Notifications** (optional): a desktop notification when an agent finishes or needs your input while the tab is in the background, or push notifications to your phone or a chat without any tab open (`--notify`, see below).
 
 ## Many machines on one dashboard (optional)
@@ -82,7 +82,7 @@ This prints a key for that machine and a keys-file entry for the hub. The keys f
 npx agent-hub-ui --hub --hub-keys keys.json --tls-cert cert.pem --tls-key key.pem
 ```
 
-Reporters send to its ingest port (4318, all interfaces). That port only accepts reports signed with a known key; it serves no data. The dashboard stays on `127.0.0.1:4317` as usual. Without `--tls-cert`, put the ingest port behind a TLS proxy or use it only on an encrypted network (VPN, Tailscale, WireGuard).
+Reporters send to its ingest port (4318, all interfaces). That port only accepts requests with a known machine key; it serves no data. The dashboard stays on `127.0.0.1:4317` as usual. Without `--tls-cert`, put the ingest port behind a TLS proxy or use it only on an encrypted network (VPN, Tailscale, WireGuard).
 
 **3. Report from each machine:**
 
@@ -100,7 +100,7 @@ Add `--headless` to report without opening the local dashboard, for example as a
 | `activity` | adds session titles, branches, plans (TodoWrite), subagent task descriptions, PR links and one-line tool summaries |
 | `full` | adds prompts, replies, tool input and output, and full paths |
 
-The reporting machine's own dashboard shows a "Reporting to … · level" badge at the top while it reports, and the terminal prints the same. Sending can't be turned on from the hub. If you monitor other people's machines, tell them and choose the lowest level that does the job; employee-monitoring rules (GDPR, works councils, KVKK and others) may apply.
+The reporting machine's own dashboard shows a "Reporting to … · level" badge at the top while it reports, and the terminal prints the same. Reporting can't be turned on from the hub. If you monitor other people's machines, tell them and choose the lowest level that does the job; employee-monitoring rules (GDPR, works councils, KVKK and others) may apply.
 
 **Showing the hub to others.** The hub dashboard has every reporting machine's activity, so it won't listen beyond `127.0.0.1` without a login. The recommended setup is your company SSO in front of it: a reverse proxy (oauth2-proxy, Cloudflare Access, nginx with SSO…) on the hub machine forwards to `127.0.0.1:4317`. Pass the public host name with `--allowed-host hub.example.com` (add `:port` if the browser's address has one) so the dashboard accepts it. Viewers coming through that name, or over the network, see the agents but not the hub PC's own Projects page. If you don't have SSO, `--viewer-password` (or `$AGENT_HUB_VIEWER_PASSWORD`) adds a simple password prompt; use it only over TLS or a VPN.
 
@@ -115,12 +115,15 @@ The hub keeps everything in memory: the last 200 events per session, like a norm
 | `--allowed-host <host>` | Accept this `Host` header, e.g. your proxy's public name (repeatable) |
 | `--viewer-password <p>` | Require this password for the dashboard |
 | `--viewer-password-file <file>` | The same, read from a file |
+| `--dashboard-tls` | Serve the dashboard over HTTPS too, with the same certificate |
+| `--send-origin <url>` / `--send-password-file <file>` | Let remote browsers message machines (see [below](#sending-from-a-remote-browser-nas-or-container)) |
 
 | Reporter options | |
 |---|---|
 | `--report-to <url>` | The hub's ingest URL |
 | `--report-key-file <file>` | File holding this machine's key (or `$AGENT_HUB_REPORT_KEY`) |
 | `--share <level>` | `metadata` (default), `activity` or `full` |
+| `--accept-messages` | Let that hub's dashboard message sessions on this machine (see [Messaging other machines](#messaging-other-machines)) |
 | `--headless` | Don't serve the local dashboard |
 | `--allow-http` | Allow a plain-http hub on another machine |
 
@@ -210,13 +213,23 @@ Targets carry tokens, so for a background service put them in a file, one per li
 | `~/.copilot/session-state/<id>/events.jsonl`, `workspace.yaml`, `inuse.<pid>.lock` | Copilot CLI sessions, their names and which are open |
 | `~/.local/share/opencode/opencode*.db` | opencode sessions, messages and tool parts, opened read-only |
 
-It reads only these files, never writes them, and never touches your Claude login credentials. The one thing it writes is a hub's own state file, and only with `--data-dir`. With `--allow-send` it also reads each session's messaging key (`~/.claude/sessions/<pid>.<hash>.key`) to send messages. The server listens on `127.0.0.1` only, because transcripts contain your code and prompts. Nothing is sent anywhere unless you start it with `--report-to` (see above). Set `PORT` to change the port. Set `CLAUDE_CONFIG_DIR` if your Claude config lives somewhere else, `CODEX_HOME` for Codex's, `OPENCLAW_STATE_DIR` for OpenClaw's (`OPENCLAW_PROFILE` and `OPENCLAW_HOME` work as they do in OpenClaw), `GEMINI_CLI_HOME` for Gemini CLI's, `COPILOT_HOME` for Copilot CLI's, and `XDG_DATA_HOME` or `OPENCODE_DB` for opencode's.
+It reads only these files, never writes them, and never touches your Claude login credentials. The one thing it writes is a hub's own state file, and only with `--data-dir`. With `--allow-send` or `--accept-messages` it also reads each Claude session's messaging key (`~/.claude/sessions/<pid>.<hash>.key`) and opencode's `service.json` to send messages, and keeps the images you send in a temp folder for a day. The server listens on `127.0.0.1` only, because transcripts contain your code and prompts. Nothing is sent anywhere unless you start it with `--report-to` (see above). Set `PORT` to change the port. Set `CLAUDE_CONFIG_DIR` if your Claude config lives somewhere else, `CODEX_HOME` for Codex's, `OPENCLAW_STATE_DIR` for OpenClaw's (`OPENCLAW_PROFILE` and `OPENCLAW_HOME` work as they do in OpenClaw), `GEMINI_CLI_HOME` for Gemini CLI's, `COPILOT_HOME` for Copilot CLI's, and `XDG_DATA_HOME` or `OPENCODE_DB` for opencode's.
 
 To add another agent that keeps local logs, write a collector like `server/claude.js`, `server/codex.js`, `server/openclaw.js`, `server/gemini.js`, `server/copilot.js` or `server/opencode.js` that emits the same event shape (`prompt`, `say`, `tool`, `result`), and add it to the `Sources` list in `server/index.js`.
 
 ## Messaging sessions
 
-Start with `--allow-send` (`npx agent-hub-ui --allow-send`, or `npm start -- --allow-send` from a clone). Running Claude Code sessions then get a message box in the Live view's detail panel and under the conversation in the Canvas **Chat** panel. Enter sends, Shift+Enter adds a new line.
+Start with `--allow-send` (`npx agent-hub-ui --allow-send`, or `npm start -- --allow-send` from a clone). Running sessions then get a message box in the Live view's detail panel and under the conversation in the Canvas **Chat** panel. Enter sends, Shift+Enter adds a new line. Attach up to 4 images (PNG, JPEG, GIF, WebP; 8 MB together) with **Image**, by pasting or by dropping them on the box.
+
+| Tool | Text | Images | How |
+|---|---|---|---|
+| Claude Code | yes | as a file path | its local messaging socket |
+| Codex 0.150+ | yes | as a file path | `codex queue`; starts within about 10 seconds, or after the current turn. Not while the last turn was interrupted with Esc |
+| opencode 2.x | yes | yes | its local background service (not with `--standalone` or `--server`) |
+| OpenClaw 2026.7+ | yes | as a file path | `openclaw gateway call chat.send`, without delivery to the chat channel (the agent can still use its own messaging tools) |
+| opencode 1.x, Gemini CLI, Copilot CLI | no | no | an open session takes no outside input by default |
+
+Codex, opencode and OpenClaw support is written from their sources and tested against fakes, not yet against the real tools. Slash commands, permission answers and interrupting a turn aren't possible: what you send is a message. An image sent as a file path is saved in a private temp folder on the session's machine and removed after a day; the agent may ask for permission to read it. With Codex and OpenClaw the message text is briefly visible in that machine's process list.
 
 Only browser tabs you unlock can send:
 
@@ -225,11 +238,55 @@ Only browser tabs you unlock can send:
 - Each time a link is used, the terminal prints a fresh one for the next tab.
 - With `--no-open`, or `npm start`, nothing is opened; the first link is printed instead.
 
-Messages go through the local messaging socket Claude Code opens for each session, the same channel Claude sessions use to message each other. The session gets your text as a message from another session, not as if you had typed it in its terminal. It's queued until the current turn ends. The agent can act on it with whatever tools that session is already allowed to use, so treat it like typing a prompt into that session. Sent messages show in the timeline as **YOU · HUB**, and messages from other sessions as **SESSION**. The label comes from the sender's self-reported name, so another session could also claim to be the hub.
+For Claude Code, messages go through the local messaging socket it opens for each session, the same channel Claude sessions use to message each other. The session gets your text as a message from another session, not as if you had typed it in its terminal. It's queued until the current turn ends. The agent can act on it with whatever tools that session is already allowed to use, so treat it like typing a prompt into that session. Sent messages show in the timeline as **YOU · HUB**, and messages from other sessions as **SESSION**. The label comes from the sender's self-reported name, so another session could also claim to be the hub.
 
 This is off by default because it lets the dashboard start work in your agents. When it's on, each unlocked tab gets its own random token, and every send must include it and come from the dashboard's own origin. No API call hands a token to anything that doesn't hold an unlock code. Codes live only in the URL fragment, which browsers never send to a server, and in the terminal. Other websites can't read a token or send with one, and the dashboard can't be embedded in another site.
 
 The unlock link that opens at startup is briefly visible in the browser-launch command line, and it ends up in your browser history. Another program on your machine that catches it before your tab uses it could unlock itself instead. Your tab would then show the "already used" error, so you'd notice. Still, only use `--allow-send` on a machine where you trust the local users and programs. `--allow-send` is ignored unless the server listens on a loopback address. The socket protocol isn't documented by Anthropic, so a Claude Code update can break it. If that happens, the message box shows the error.
+
+### Messaging other machines
+
+A hub can pass messages on to sessions on the machines that report to it. All three have to allow it:
+
+1. The hub runs with `--allow-send`, and you send from an unlocked tab in a browser on the hub PC itself. For a hub on a NAS or in a container, also set up [sending from a remote browser](#sending-from-a-remote-browser-nas-or-container).
+2. The machine's entry in the hub's keys file has `"messages": true`. Removing it stops messages without a restart.
+3. The machine reports with `--accept-messages`. The hub must be `https://` (or on the same machine); `--allow-http` isn't enough.
+
+```
+AGENT_HUB_REPORT_KEY=ahk_… npx agent-hub-ui --report-to https://hub.example.com:4318 --share full --accept-messages
+```
+
+Use `--share full` to see the replies on the hub. Machines still only connect out: the reporter keeps a request open at `/inbox` on the ingest port (forward that path too if a proxy is in front). A message nobody picks up within 8 seconds is dropped instead of being delivered later. The machine takes at most 20 messages a minute and logs each one without its text.
+
+### Sending from a remote browser (NAS or container)
+
+A NAS or container has no browser of its own, so list the `https://` address you open the dashboard at and set a send password:
+
+```yaml
+services:
+  agent-hub:
+    image: ghcr.io/uurdemir/agent-hub-ui:latest
+    environment:
+      AGENT_HUB_HUB: "1"
+      AGENT_HUB_VIEWER_PASSWORD: "pick-a-password"
+      AGENT_HUB_MACHINES: '{"machines":[{"name":"my-pc","sha256":"…","messages":true}]}'
+      AGENT_HUB_ALLOW_SEND: "1"
+      AGENT_HUB_SEND_ORIGINS: "https://hub.example.com"     # exactly as in the browser's address bar, port included
+      AGENT_HUB_SEND_PASSWORD: "another-password-12+"       # or AGENT_HUB_SEND_PASSWORD_FILE
+```
+
+(Flags: `--send-origin`, `--send-password-file`.) The dashboard then asks for the send password before the first message in each tab, and again after 12 hours or a hub restart. From a plain `http://` address you can still watch, but not send.
+
+HTTPS can come from either side:
+
+- **A reverse proxy** (Nginx Proxy Manager, Traefik, Caddy, Tailscale Serve, Cloudflare Tunnel…). Keep the `Origin` header, forward `/inbox` as well as `/ingest` to the ingest port, and allow request bodies of 12 MB for images (nginx: `client_max_body_size 12m`).
+- **The hub itself**: mount a certificate, set `AGENT_HUB_TLS_CERT` and `AGENT_HUB_TLS_KEY`, and `AGENT_HUB_DASHBOARD_TLS: "1"` so the dashboard uses it too (the container's `node` user must be able to read both files). Machines that report to a self-signed hub need `NODE_EXTRA_CA_CERTS`.
+
+The ingest port needs HTTPS too: a machine that reports over plain `http://` with `--allow-http` refuses `--accept-messages`. Remote browsers can't message sessions on the hub machine itself.
+
+### What you're trusting
+
+**Whoever controls the hub can then instruct the agents on that machine**, with whatever tools those sessions are already allowed to use. Only turn it on for a hub you trust as much as the machine itself.
 
 ## Acknowledgements
 
