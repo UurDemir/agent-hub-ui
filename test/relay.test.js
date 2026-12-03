@@ -18,7 +18,11 @@ import { Reporter, ingestUrl, messagesUrlOk } from '../server/reporter.js';
 const SERVER = fileURLToPath(new URL('../server/index.js', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-relay-'));
 const children = [];
+// The hub's hold timer doesn't keep a process alive, and some tests wait for nothing else; Node 20
+// and 22 would cancel them.
+const awake = setInterval(() => {}, 1000);
 after(async () => {
+  clearInterval(awake);
   for (const c of children) c.kill();
   await new Promise((r) => setTimeout(r, 200));
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
