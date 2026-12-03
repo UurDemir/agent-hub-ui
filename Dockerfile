@@ -29,5 +29,5 @@ VOLUME /data
 USER node
 # /healthz answers before the viewer login and carries no session data.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||4317)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+  CMD node -e "const s=process.env.AGENT_HUB_DASHBOARD_TLS==='1';require(s?'https':'http').get({host:'127.0.0.1',port:process.env.PORT||4317,path:'/healthz',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
 ENTRYPOINT ["node", "bin/agent-hub.js", "--no-open"]

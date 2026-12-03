@@ -33,8 +33,9 @@ export function newMachineKey(name) {
   return { key, entry: { name, sha256: sha256(key).toString('hex') } };
 }
 
-// The hub's keys file: { "machines": [{ "name", "sha256", "share"? }] }. Only hashes are stored.
-// `share` caps what the hub keeps from that machine. The file is re-read when it changes, so
+// The hub's keys file: { "machines": [{ "name", "sha256", "share"?, "messages"? }] }. Only
+// hashes are stored. `share` caps what the hub keeps from that machine; `messages: true` lets this
+// hub's dashboard message its sessions (relay.js), if the machine accepts that too. The file is re-read when it changes, so
 // removing an entry revokes that machine without a restart. `inline` is the same JSON given
 // directly ($AGENT_HUB_MACHINES, for containers configured through a form); it is fixed until restart.
 export class Keyring {
@@ -64,7 +65,8 @@ export class Keyring {
       if (!/^[0-9a-f]{64}$/i.test(e.sha256 || '')) throw new Error(`${where}: "sha256" must be the 64-hex-digit hash printed by --new-key`);
       if (e.share != null && !levelOf(e.share)) throw new Error(`${where}: "share" must be metadata, activity or full`);
       names.add(e.name);
-      return { name: e.name, hash: Buffer.from(e.sha256, 'hex'), share: e.share || 'full' };
+      if (e.messages != null && typeof e.messages !== 'boolean') throw new Error(`${where}: "messages" must be true or false`);
+      return { name: e.name, hash: Buffer.from(e.sha256, 'hex'), share: e.share || 'full', messages: e.messages === true };
     });
   }
 
@@ -111,8 +113,10 @@ export class Hub extends EventEmitter {
   // memory only. retainDays: how long ended sessions and silent machines are kept.
   // levelFor(name): the keys file's current cap for a machine (null if it has no entry), so a
   // lowered entry also lowers what's kept from a machine that isn't reporting right now.
-  constructor({ dataDir = null, retainDays = 7, levelFor = null } = {}) {
+  // canMessage(name): whether this hub may send messages to that machine (off by default).
+  constructor({ dataDir = null, retainDays = 7, levelFor = null, canMessage = () => false } = {}) {
     super();
+    this.canMessage = canMessage;
     this.levelFor = levelFor;
     this.dataDir = dataDir;
     this.retainMs = Math.max(1, retainDays) * 86400e3;
@@ -157,7 +161,7 @@ export class Hub extends EventEmitter {
     if (m.share && level !== m.share && minLevel(level, m.share) === level) this.lowerLevel(m, level);
     const wasOnline = m.online;
     Object.assign(m, {
-      seq: body.seq, lastSeen: now, online: true, share: level,
+      seq: body.seq, lastSeen: now, online: true, share: level, accepts: body.messages === true,
       host: typeof body.host === 'string' ? body.host.slice(0, 100) : '',
       version: typeof body.version === 'string' ? body.version.slice(0, 30) : '',
     });
@@ -244,7 +248,7 @@ export class Hub extends EventEmitter {
     if (!a.toolCount && !Object.keys(events).length) return; // nothing happened in it
     m.archive.delete(a.key);
     m.archive.set(a.key, {
-      agent: { ...a, live: false, status: 'offline', now: { verb: 'Ended', since: a.lastAt || now } },
+      agent: { ...a, live: false, canMessage: false, status: 'offline', now: { verb: 'Ended', since: a.lastAt || now } },
       events, endedAt: now, marked: m.marked === true, // missing means unknown: untrusted
     });
     while (m.archive.size > MAX_ARCHIVE) m.archive.delete(m.archive.keys().next().value);
@@ -380,13 +384,20 @@ export class Hub extends EventEmitter {
 
   // Agents of every machine; those of a disconnected machine are shown as ended.
   snapshot() {
-    return [...this.machines.values()].flatMap((m) => (m.online ? m.agents : m.agents.map((a) => ({
+    return [...this.machines.values()].flatMap((m) => (m.online ? this.messageable(m) : m.agents.map((a) => ({
       ...a,
+      canMessage: false,
       live: false,
       status: 'offline',
       now: { verb: 'Disconnected', since: m.lastSeen },
       subagents: a.subagents.map((s) => (s.status === 'working' ? { ...s, status: 'idle' } : s)),
     }))));
+  }
+
+  // Its agents, with canMessage only where the hub, the keys file and the machine all allow it.
+  messageable(m) {
+    const on = m.accepts && this.canMessage(m.name);
+    return m.agents.map((a) => ({ ...a, canMessage: on && a.canMessage === true && a.live }));
   }
 
   others() {
@@ -403,7 +414,7 @@ export class Hub extends EventEmitter {
     return [...this.machines.values()].map((m) => ({
       id: m.name, name: m.name, host: m.host, version: m.version, share: m.share, online: m.online,
       outdated: versionBelow(m.version, MIN_REPORTER),
-      lastSeen: m.lastSeen, connectedAt: m.connectedAt, live: m.agents.filter((a) => a.live).length,
+      lastSeen: m.lastSeen, connectedAt: m.connectedAt, messages: !!(m.online && m.accepts && this.canMessage(m.name)), live: m.agents.filter((a) => a.live).length,
     })).sort((a, b) => a.name.localeCompare(b.name));
   }
 }

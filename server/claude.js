@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { saveImages, withImages } from './attachments.js';
+import { sendToSession } from './messaging.js';
 import { Tail, Transcript, activity, clip, costRates, transcriptCost } from './parse.js';
 
 const ROOT = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -180,6 +182,12 @@ export class ClaudeCollector extends EventEmitter {
     return [...this.sessions.values()]
       .filter((s) => (s.file || s.live) && (s.live || !liveJobs.some((j) => s.sessionId.startsWith(j))))
       .map((s) => this.summarize(s, rates));
+  }
+
+  async message(key, { text, images }) {
+    const s = this.sessions.get(key);
+    if (!s?.live || !s.info) throw Object.assign(new Error('That session is not running'), { status: 404 });
+    await sendToSession(DIR.sessions, s.info, withImages(text, saveImages(images)));
   }
 
   summarize(s, rates = {}) {

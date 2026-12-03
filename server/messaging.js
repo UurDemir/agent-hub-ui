@@ -8,7 +8,6 @@ import net from 'node:net';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
-export const MAX_MESSAGE = 20000;
 const KEY_MAX_BYTES = 4096;
 const TIMEOUT_MS = 5000;
 

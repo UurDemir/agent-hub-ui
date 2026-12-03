@@ -2,12 +2,10 @@
 // machine otherwise. Every ~second it POSTs what changed, filtered to the chosen sharing level
 // (share.js): a full snapshot first, and again whenever the hub or the connection lost track.
 import crypto from 'node:crypto';
-import http from 'node:http';
-import https from 'node:https';
 import os from 'node:os';
-import zlib from 'node:zlib';
 import { EventEmitter } from 'node:events';
 import { PROTOCOL } from './hub.js';
+import { postJson } from './post.js';
 import { levelOf, shareAgents, shareAllEvents, shareEvents, shareOthers } from './share.js';
 
 const FLUSH_MS = 1000;
@@ -29,12 +27,20 @@ export function ingestUrl(to, allowHttp = false) {
   return new URL('ingest', u.href.endsWith('/') ? u.href : `${u.href}/`);
 }
 
+// `accept` (--accept-messages): the hub may send messages to sessions here (see relay.js). Anyone who
+// controls the connection could then instruct agents on this machine, so it has to be encrypted:
+// --allow-http isn't enough.
+export function messagesUrlOk(url) {
+  return url.protocol === 'https:' || isLoopback(url.hostname);
+}
+
 export class Reporter extends EventEmitter {
-  constructor({ url, key, share, collector, procs, version }) {
+  constructor({ url, key, share, collector, procs, version, accept = false }) {
     super();
     if (!levelOf(share)) throw new Error(`--share must be metadata, activity or full (got "${share}")`);
     if (!key) throw new Error('A machine key is required: --report-key-file <file> or $AGENT_HUB_REPORT_KEY');
-    Object.assign(this, { url, key, share, collector, procs, version });
+    Object.assign(this, { url, key, share, collector, procs, version, accept });
+    if (accept && !messagesUrlOk(url)) throw new Error('--accept-messages needs an https:// hub (or one on this machine), also with --allow-http: whoever is on the network path could instruct your agents.');
     this.instance = crypto.randomUUID();
     this.seq = 0;
     this.needInit = true;
@@ -46,7 +52,7 @@ export class Reporter extends EventEmitter {
     this.retryAt = 0;
     this.failures = 0;
     this.busy = false;
-    this.status = { to: url.origin, share, state: 'connecting', error: '', since: Date.now() };
+    this.status = { to: url.origin, share, state: 'connecting', error: '', since: Date.now(), accept };
   }
 
   start() {
@@ -59,6 +65,7 @@ export class Reporter extends EventEmitter {
       if (this.pendingCount > MAX_PENDING) this.resync();
     });
     console.log(`Reporting this machine's agents to ${this.url.origin} (sharing: ${this.share})`);
+    if (this.accept) console.log('Messages from that hub to sessions on this machine are accepted (--accept-messages).');
     setInterval(() => this.flush(), FLUSH_MS).unref?.();
     this.flush();
   }
@@ -78,8 +85,10 @@ export class Reporter extends EventEmitter {
   }
 
   body() {
-    const b = { v: PROTOCOL, instance: this.instance, seq: this.seq + 1, share: this.share, host: os.hostname(), version: this.version };
-    const agents = JSON.stringify(shareAgents(this.collector.snapshot(), this.share));
+    const b = { v: PROTOCOL, instance: this.instance, seq: this.seq + 1, share: this.share, host: os.hostname(), version: this.version, messages: this.accept };
+    const local = this.collector.snapshot();
+    // Which sessions take messages is nobody's business unless this machine accepts them.
+    const agents = JSON.stringify(shareAgents(this.accept ? local : local.map((a) => ({ ...a, canMessage: false })), this.share));
     const others = JSON.stringify(shareOthers(this.procs.others, this.share));
     if (this.needInit) {
       b.init = { agents: JSON.parse(agents), others: JSON.parse(others), events: shareAllEvents(this.collector.allEvents(200), this.share) };
@@ -134,32 +143,5 @@ export class Reporter extends EventEmitter {
     this.setStatus('error', message);
   }
 
-  post(body) {
-    const data = zlib.gzipSync(JSON.stringify(body));
-    const lib = this.url.protocol === 'https:' ? https : http;
-    return new Promise((resolve, reject) => {
-      const req = lib.request(this.url, {
-        method: 'POST',
-        timeout: TIMEOUT_MS,
-        headers: {
-          Authorization: `Bearer ${this.key}`,
-          'Content-Type': 'application/json',
-          'Content-Encoding': 'gzip',
-          'Content-Length': data.length,
-        },
-      }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => { if (chunks.length < 64) chunks.push(c); });
-        res.on('end', () => {
-          let parsed = null;
-          try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not JSON */ }
-          resolve({ status: res.statusCode, body: parsed });
-        });
-        res.on('error', reject);
-      });
-      req.on('timeout', () => req.destroy(new Error('timed out')));
-      req.on('error', reject);
-      req.end(data);
-    });
-  }
+  post(body) { return postJson(this.url, this.key, body, { timeout: TIMEOUT_MS }); }
 }

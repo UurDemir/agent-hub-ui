@@ -15,22 +15,22 @@ export const LABEL = 'ui.agent-hub'; // macOS LaunchAgent
 export const ACTIONS = ['--install-service', '--uninstall-service', '--service-status', '--print-service'];
 
 const VALUE_FLAGS = new Set(['-p', '--port', '--host', '--report-to', '--report-key-file', '--share', '--hub-keys',
-  '--ingest-port', '--ingest-host', '--tls-cert', '--tls-key', '--allowed-host', '--viewer-password',
+  '--ingest-port', '--ingest-host', '--tls-cert', '--tls-key', '--allowed-host', '--send-origin', '--send-password-file', '--viewer-password',
   '--viewer-password-file', '--new-key', '--notify', '--notify-file', '--notify-share', '--notify-on',
   '--notify-min-seconds', '--data-dir', '--retain-days']);
 // Relative paths are resolved now: the service doesn't start in the folder you installed it from.
-const FILE_FLAGS = new Set(['--report-key-file', '--viewer-password-file', '--hub-keys', '--tls-cert', '--tls-key', '--notify-file', '--data-dir']);
+const FILE_FLAGS = new Set(['--report-key-file', '--viewer-password-file', '--send-password-file', '--hub-keys', '--tls-cert', '--tls-key', '--notify-file', '--data-dir']);
 const DROP = new Set([...ACTIONS, '--open', '--no-open']);
 // Environment the service keeps from the shell that installs it: where the agents keep their state,
 // a CA for a self-signed hub, and Agent Hub settings given as env vars instead of flags. Nothing secret:
 // the key and password variables are refused below.
 const PATH_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_HOME', 'GEMINI_CLI_HOME', 'COPILOT_HOME',
   'XDG_DATA_HOME', 'OPENCODE_DB', 'NODE_EXTRA_CA_CERTS',
-  'AGENT_HUB_REPORT_KEY_FILE', 'AGENT_HUB_VIEWER_PASSWORD_FILE', 'AGENT_HUB_KEYS', 'AGENT_HUB_TLS_CERT', 'AGENT_HUB_TLS_KEY',
+  'AGENT_HUB_REPORT_KEY_FILE', 'AGENT_HUB_VIEWER_PASSWORD_FILE', 'AGENT_HUB_SEND_PASSWORD_FILE', 'AGENT_HUB_KEYS', 'AGENT_HUB_TLS_CERT', 'AGENT_HUB_TLS_KEY',
   'AGENT_HUB_NOTIFY_FILE', 'AGENT_HUB_DATA_DIR'];
 const PLAIN_ENV = ['PORT', 'HOST', 'OPENCLAW_PROFILE', 'AGENT_HUB_REPORT_TO', 'AGENT_HUB_SHARE', 'AGENT_HUB_ALLOW_HTTP',
   'AGENT_HUB_HEADLESS', 'AGENT_HUB_HUB', 'AGENT_HUB_INGEST_PORT', 'AGENT_HUB_INGEST_HOST', 'AGENT_HUB_ALLOWED_HOSTS',
-  'AGENT_HUB_ALLOW_SEND', 'AGENT_HUB_NOTIFY_SHARE', 'AGENT_HUB_NOTIFY_ON', 'AGENT_HUB_NOTIFY_MIN_SECONDS',
+  'AGENT_HUB_ALLOW_SEND', 'AGENT_HUB_ACCEPT_MESSAGES', 'AGENT_HUB_SEND_ORIGINS', 'AGENT_HUB_DASHBOARD_TLS', 'AGENT_HUB_NOTIFY_SHARE', 'AGENT_HUB_NOTIFY_ON', 'AGENT_HUB_NOTIFY_MIN_SECONDS',
   'AGENT_HUB_METRICS', 'AGENT_HUB_RETAIN_DAYS'];
 
 export class ServiceError extends Error {}
@@ -67,6 +67,9 @@ function check(args, env) {
   const has = (flag, name) => args.includes(flag) || !!env[name];
   if (args.includes('--viewer-password')) {
     fail('--viewer-password would be saved in plain text in the service definition. Put the password in a file only you can read and pass --viewer-password-file <file> instead.');
+  }
+  if (env.AGENT_HUB_SEND_PASSWORD && !has('--send-password-file', 'AGENT_HUB_SEND_PASSWORD_FILE')) {
+    fail('$AGENT_HUB_SEND_PASSWORD is set, but the service would have to store it in plain text. Put the password in a file only you can read and pass --send-password-file <file> instead.');
   }
   if (env.AGENT_HUB_VIEWER_PASSWORD && !has('--viewer-password-file', 'AGENT_HUB_VIEWER_PASSWORD_FILE')) {
     fail('$AGENT_HUB_VIEWER_PASSWORD is set, but the service would have to store it in plain text. Put the password in a file only you can read and pass --viewer-password-file <file> instead.');
