@@ -127,6 +127,9 @@ test('a waiting text below full: tool approvals and fixed labels only, URLs with
   assert.equal(redactText('git clone https://bob:hunter2@git.example.com/r.git'), 'git clone https://git.example.com/r.git');
   assert.deepEqual(waitingFields('approve WebFetch: https://api.example.com/v1?key=abc123'), { waitingFor: 'approve WebFetch: https://api.example.com/v1?•••' });
   assert.deepEqual(waitingFields('input needed'), { waitingFor: 'input needed' });
+  assert.equal(waitingFields('approve Bash: npm test').waitingFreeText, undefined);
+  for (const free of ['approve mcp__notes__save: call mom about the surgery', 'approve WebSearch: symptoms of burnout', 'approve SomethingNew: anything'])
+    assert.equal(waitingFields(free).waitingFreeText, true, free);
   assert.deepEqual(waitingFields('Which database should I migrate first, prod or staging?'),
     { waitingFor: 'Which database should I migrate first, prod or staging?', waitingFreeText: true });
   assert.deepEqual(waitingFields(null), { waitingFor: '' });

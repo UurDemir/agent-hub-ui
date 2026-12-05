@@ -271,11 +271,15 @@ export class ClaudeCollector extends EventEmitter {
   }
 }
 
-// Claude Code's fixed waiting labels (2.1.337), and its tool approvals: "approve <Tool>: <what>".
+// Claude Code's fixed waiting labels (2.1.337), and its tool approvals: "approve <Tool>: <what>", where
+// <what> is the command, file path or URL. Only built-in tools whose summaries already show those
+// count; any other tool (MCP tools, WebSearch's query…) could put free text there.
+const APPROVE_TOOLS = new Set(['Bash', 'PowerShell', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'WebFetch']);
 const WAITING_LABELS = new Set(['input needed', 'worker request', 'sandbox request', 'dialog open']);
 export function waitingFields(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return { waitingFor: '' };
   const text = clip(redactText(raw.trim()), 200);
-  const known = WAITING_LABELS.has(raw.trim().toLowerCase()) || /^approve [A-Za-z][\w.:-]{0,80}(: |$)/.test(raw.trim());
+  const tool = /^approve ([A-Za-z][A-Za-z0-9_.:-]{0,80})(?:: |$)/.exec(raw.trim())?.[1];
+  const known = WAITING_LABELS.has(raw.trim().toLowerCase()) || APPROVE_TOOLS.has(tool);
   return known ? { waitingFor: text } : { waitingFor: text, waitingFreeText: true };
 }
