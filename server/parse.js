@@ -2,7 +2,7 @@
 // UI events, and keeps the running per-session state the dashboard needs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { redact } from './projects.js';
+import { redactText } from './projects.js';
 
 const MAX_EVENTS = 400;
 
@@ -113,11 +113,11 @@ export function freeSummary(input) {
 }
 
 // summary + freeText for a tool event, from a collector's own toolSummary (null: none for this tool).
-// Summaries go through redact(): a command's first line can carry a token (curl -H "Authorization: …").
+// Summaries go through redactText(): a command's first line can carry a token (curl -H "Authorization: …").
 export function summaryFields(own, input) {
-  if (own !== null) return { summary: clip(redact(own ?? ''), 180) };
+  if (own !== null) return { summary: clip(redactText(own ?? ''), 180) };
   const text = freeSummary(input);
-  return text ? { summary: clip(redact(text), 180), freeText: true } : { summary: '' };
+  return text ? { summary: clip(redactText(text), 180), freeText: true } : { summary: '' };
 }
 
 function toolDetail(name, input) {

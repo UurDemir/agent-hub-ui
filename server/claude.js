@@ -6,7 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { saveImages, withImages } from './attachments.js';
 import { sendToSession } from './messaging.js';
-import { redact } from './projects.js';
+import { redactText } from './projects.js';
 import { Tail, Transcript, activity, clip, costRates, transcriptCost } from './parse.js';
 
 const ROOT = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -222,8 +222,9 @@ export class ClaudeCollector extends EventEmitter {
       status,
       rawStatus: info.status || '',
       // What a waiting session asks for, as Claude Code writes it to the session file ("approve Bash:
-      // npm test", "input needed"…); it can hold a command, so it is redacted like tool summaries.
-      waitingFor: status === 'waiting' && typeof info.waitingFor === 'string' ? clip(redact(info.waitingFor), 200) : '',
+      // npm test", "input needed"…). An approval names a command, path or URL like a tool summary, so
+      // it is redacted and shared from activity; any other text is marked free text (full only).
+      ...waitingFields(status === 'waiting' ? info.waitingFor : null),
       now: activity(tr, status, { detail: s.job?.detail, since }),
       lastSay: tr.lastSay,
       lastPrompt: tr.lastPrompt,
@@ -268,4 +269,13 @@ export class ClaudeCollector extends EventEmitter {
         }),
     };
   }
+}
+
+// Claude Code's fixed waiting labels (2.1.337), and its tool approvals: "approve <Tool>: <what>".
+const WAITING_LABELS = new Set(['input needed', 'worker request', 'sandbox request', 'dialog open']);
+export function waitingFields(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return { waitingFor: '' };
+  const text = clip(redactText(raw.trim()), 200);
+  const known = WAITING_LABELS.has(raw.trim().toLowerCase()) || /^approve [A-Za-z][\w.:-]{0,80}(: |$)/.test(raw.trim());
+  return known ? { waitingFor: text } : { waitingFor: text, waitingFreeText: true };
 }

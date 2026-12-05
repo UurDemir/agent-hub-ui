@@ -68,7 +68,7 @@ const AGENT = shape({
   model: [M, S], version: [M, S], status: [M, oneOf(STATUSES, 'offline')], rawStatus: [M, S], now: [M, now],
   outTokens: [M, count], cost: [M, num], context: [M, count], toolCount: [M, count],
   startedAt: [M, num], lastAt: [M, num], canMessage: [M, bool], job: [M, JOB], subagents: [M, list(SUB, 100)],
-  name: [A, S], title: [A, str(2000)], branch: [A, S], waitingFor: [A, str(300)], todos: [A, list(TODO, 100)], prs: [A, list(PR, 50)],
+  name: [A, S], title: [A, str(2000)], branch: [A, S], waitingFor: [A, str(300)], waitingFreeText: [F, bool], todos: [A, list(TODO, 100)], prs: [A, list(PR, 50)],
   cwd: [F, str(1000)], lastSay: [F, SAY], lastPrompt: [F, str(400)], nameFromPrompt: [F, bool],
 });
 
@@ -100,6 +100,8 @@ export function shareAgents(agents, level) {
     const a = AGENT(v, r);
     if (!a) continue;
     if (r < A || (r < F && v.nameFromPrompt === true)) a.name = a.project || `session ${a.sessionId.slice(0, 8)}`;
+    // A waiting text that isn't a tool approval or a fixed label could quote anything: full only.
+    if (r < F && v.waitingFreeText === true) delete a.waitingFor;
     out.push(a);
   }
   return out;

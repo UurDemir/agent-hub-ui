@@ -119,3 +119,20 @@ test('a hub that lowers a full reporter still drops free-text summaries', () => 
   const agent = { key: 'k', sessionId: 'abcdef123456', project: 'demo', name: 'demo', status: 'working', now, subagents: [] };
   assert.equal(shareAgents(shareAgents([agent], 'full'), 'activity')[0].now.summary, undefined);
 });
+
+test('a waiting text below full: tool approvals and fixed labels only, URLs without their query', async () => {
+  const { waitingFields } = await import('../server/claude.js');
+  const { redactText } = await import('../server/projects.js');
+  assert.equal(redactText('curl https://s3.example.com/f?X-Amz-Signature=abc&sig=xyz'), 'curl https://s3.example.com/f?•••');
+  assert.equal(redactText('git clone https://bob:hunter2@git.example.com/r.git'), 'git clone https://git.example.com/r.git');
+  assert.deepEqual(waitingFields('approve WebFetch: https://api.example.com/v1?key=abc123'), { waitingFor: 'approve WebFetch: https://api.example.com/v1?•••' });
+  assert.deepEqual(waitingFields('input needed'), { waitingFor: 'input needed' });
+  assert.deepEqual(waitingFields('Which database should I migrate first, prod or staging?'),
+    { waitingFor: 'Which database should I migrate first, prod or staging?', waitingFreeText: true });
+  assert.deepEqual(waitingFields(null), { waitingFor: '' });
+  const free = { ...agent, status: 'waiting', ...waitingFields('Which database should I migrate first?') };
+  assert.equal('waitingFor' in shareAgents([free], 'activity')[0], false);
+  assert.equal(shareAgents([free], 'full')[0].waitingFor, 'Which database should I migrate first?');
+  // A full reporter sends the mark along, so a hub that lowers it still drops the text.
+  assert.equal('waitingFor' in shareAgents(shareAgents([free], 'full'), 'activity')[0], false);
+});

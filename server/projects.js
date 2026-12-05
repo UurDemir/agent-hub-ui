@@ -50,10 +50,17 @@ function redactUrl(u) {
   try {
     const x = new URL(u);
     x.username = ''; x.password = '';
-    if (x.search) x.search = '?•••';
-    return x.toString();
+    // Set by hand: URL would percent-encode the marker.
+    const query = x.search ? '?•••' : '';
+    const hash = x.hash;
+    x.search = ''; x.hash = '';
+    return x.toString() + query + hash;
   } catch { return redact(u); }
 }
+// Free text that may hold URLs (a command, a fetched address): their query strings and logins go
+// too, since signed URLs carry secrets under any parameter name (?sig=, ?key=, ?X-Amz-Signature=).
+const URL_IN_TEXT_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
+export const redactText = (s) => redact(String(s ?? '').replace(URL_IN_TEXT_RE, (u) => redactUrl(u)));
 
 /* ---------- frontmatter ---------- */
 
