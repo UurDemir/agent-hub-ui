@@ -610,7 +610,8 @@ function renderDetail() {
   }
   if (state.detailKey !== a.key) {
     state.detailKey = a.key;
-    host.innerHTML = `<div id="d-top"></div>
+    host.innerHTML = `<button class="btn sheet-close" type="button" data-sheet-close>← Agents</button>
+      <div id="d-top"></div>
       <div id="compose"></div>
       <div class="feed-h"><h4 style="margin:0;font:600 11px var(--mono);letter-spacing:.1em;color:var(--dim)">TIMELINE · NEWEST FIRST</h4><span class="ev-time" id="feed-count"></span></div>
       <div class="feed" id="feed"></div>`;
@@ -805,6 +806,22 @@ function select(key) {
   updateTimers();
 }
 
+// On a phone the detail panel is a full-screen sheet over the agent list. It opens when an agent is
+// tapped and gets a history entry, so the phone's Back button closes it.
+const phone = matchMedia('(max-width: 700px)');
+function openSheet() {
+  if (!phone.matches || document.body.classList.contains('sheet')) return;
+  document.body.classList.add('sheet');
+  history.pushState({ sheet: true }, '');
+}
+function closeSheet() {
+  if (!document.body.classList.contains('sheet')) return;
+  if (history.state?.sheet) history.back(); // popstate removes the class
+  else document.body.classList.remove('sheet');
+}
+window.addEventListener('popstate', () => document.body.classList.remove('sheet'));
+phone.addEventListener('change', () => { if (!phone.matches) document.body.classList.remove('sheet'); });
+
 function notify(title, body) {
   if (!state.notify || !document.hidden) return;
   try { new Notification(title, { body: body.slice(0, 200), tag: title }); } catch { /* unsupported */ }
@@ -887,7 +904,8 @@ document.addEventListener('click', (ev) => {
   const sel = ev.target.closest('[data-select]');
   if (sel) return select(sel.dataset.select);
   const card = ev.target.closest('.card, .lane');
-  if (card) return select(card.dataset.key);
+  if (card) { select(card.dataset.key); return openSheet(); }
+  if (ev.target.closest('[data-sheet-close]')) return closeSheet();
   const files = ev.target.closest('[data-files]');
   if (files) {
     const fid = files.dataset.files;

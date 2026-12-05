@@ -142,6 +142,7 @@ function renderHistoryDetail() {
   const evs = Object.values(x.events).flat().sort((p, q) => p.t - q.t);
   const kv = (k, v) => (v ? `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>` : '');
   host.innerHTML = `
+    <a class="btn sheet-close" href="#/history">← History</a>
     <div class="d-head s-offline">
       <div class="card-top"><span class="status">ENDED</span>${kindTag(a)}${a.machine ? `<span class="tag">⌂ ${esc(a.machine)}</span>` : ''}</div>
       <h3>${esc(a.name)}</h3>

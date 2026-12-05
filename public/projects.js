@@ -427,6 +427,9 @@ function route() {
   $('#view-history').hidden = r.view !== 'history';
   $('#view-usage').hidden = r.view !== 'usage';
   for (const a of document.querySelectorAll('#tabs a')) a.classList.toggle('on', a.dataset.view === r.view);
+  // On a phone, a picked history session is a full-screen sheet; its route makes Back close it.
+  document.body.classList.toggle('hs-sheet', r.view === 'history' && !!r.key);
+  if (r.view !== 'live') document.body.classList.remove('sheet');
   if (r.view === 'history') {
     showHistory(r.key);
   } else if (r.view === 'usage') {
