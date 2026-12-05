@@ -118,3 +118,36 @@ test('opencode 2.x: the prompt goes to the registered loopback service', async (
   s.schema = 'v1';
   await assert.rejects(c.message('opencode:ses_1', { text: 'x', images: [] }), { status: 404 });
 });
+
+test('opencode 2.x: opencode.db is also the prod channel\'s, which registers as service-prod.json', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'oc-prod-'));
+  // Two services: the latest channel's doesn't know the session, the prod channel's does.
+  const serve = (has) => new Promise((resolve) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push(req.url);
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/info') return res.end(JSON.stringify({ pid: process.pid }));
+        res.statusCode = has ? 200 : 404;
+        res.end(JSON.stringify(has ? { data: {} } : { error: 'SessionNotFound' }));
+      });
+    });
+    server.listen(0, '127.0.0.1', () => resolve({ server, seen, url: `http://127.0.0.1:${server.address().port}` }));
+  });
+  const [latest, prod] = await Promise.all([serve(false), serve(true)]);
+  after(() => { latest.server.close(); prod.server.close(); });
+  const db = path.join('x', 'opencode.db');
+  fs.writeFileSync(path.join(dir, 'service-prod.json'), JSON.stringify({ url: prod.url, pid: process.pid }));
+  assert.equal(readService(dir, db)?.url, prod.url, 'found without a service.json');
+  assert.equal(readService(dir, path.join('x', 'opencode-beta2.db')), null, 'a channel database only has its own registration');
+  fs.writeFileSync(path.join(dir, 'service.json'), JSON.stringify({ url: latest.url, pid: process.pid }));
+
+  const c = new OpenCodeCollector({ stateDir: dir });
+  c.up = true;
+  c.sessions.set('ses_2', { id: 'ses_2', file: db, schema: 'v2', row: { time_updated: Date.now() }, updatedAt: Date.now(), tr: { pending: new Map(), lastAt: Date.now() } });
+  await c.message('opencode:ses_2', { text: 'hello', images: [] });
+  assert.deepEqual(latest.seen, ['/api/info', '/api/session/ses_2/prompt']);
+  assert.deepEqual(prod.seen, ['/api/info', '/api/session/ses_2/prompt']);
+});

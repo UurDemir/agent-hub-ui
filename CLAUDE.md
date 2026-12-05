@@ -82,7 +82,7 @@ With `--allow-send` (env `AGENT_HUB_ALLOW_SEND=1`), `/api/send` delivers text to
 
 A collector that can take messages has `message(key, {text, images})` and sets `canMessage`; `Sources.message()` picks it and checks `canMessage` again. Others than Claude Code only when messaging is on (`MESSAGING` in `index.js`), read from each tool's sources:
 - Codex 0.150+: `codex queue --thread <id> --message=<text>`; OpenClaw: `openclaw gateway call chat.send --params=…` with `deliver: false`. Both through `server/cli.js` (argument arrays, no shell, absolute PATH entries only, `AGENT_HUB_*` stripped from the environment).
-- opencode 2.x: `POST /api/session/<id>/prompt` on the loopback service registered in `~/.local/state/opencode/service.json` (its password is read per message and only sent to that loopback address, after `/api/info` confirms the pid). opencode 1.x has no listener.
+- opencode 2.x: `POST /api/session/<id>/prompt` on the loopback service registered in `~/.local/state/opencode/service.json` (or `service-<channel>.json`; `opencode.db` can belong to any of them, see `readServices()`) (its password is read per message and only sent to that loopback address, after `/api/info` confirms the pid). opencode 1.x has no listener.
 - Gemini CLI takes no outside input. Copilot CLI only with the hidden `--ui-server`, whose registry format is unverified, so neither is supported.
 
 Images (`server/attachments.js`): base64 in `/api/send`, checked by magic bytes, saved 0600 under `os.tmpdir()/agent-hub-images-*` on the session's machine and named in the text (the Claude socket takes strings only); opencode gets data URLs. Swept after a day.

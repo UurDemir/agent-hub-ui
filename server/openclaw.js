@@ -476,7 +476,9 @@ export class OpenClawCollector extends EventEmitter {
 
   // Through OpenClaw's own CLI, which finds the gateway and its credentials itself (they are never
   // read here). `deliver: false`: the reply stays in the session and isn't sent to the chat it
-  // belongs to. The agent can still use its own messaging tools.
+  // belongs to. The agent can still use its own messaging tools. Last checked against the source of
+  // OpenClaw 2026.12.3 (December 2026). chat.send's params are a closed object, so a field older
+  // versions don't know (such as the optional sessionId fence) would make them refuse the message.
   async message(key, { text, images }) {
     const s = [...this.sessions.values()].find((x) => this.keyOf(x) === key);
     if (!s || !this.canMessage(s)) throw Object.assign(new Error('That session is not running'), { status: 404 });

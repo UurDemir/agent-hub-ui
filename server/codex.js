@@ -519,6 +519,7 @@ export class CodexCollector extends EventEmitter {
 
   // `codex queue` (Codex 0.150+; codex-rs/cli/src/queue_cmd.rs) hands the text to the open session:
   // it starts a turn within about 10 s, or when the current one ends. Codex writes its own queue.
+  // Last checked against the source of Codex 0.174.0 (December 2026); not yet against a running Codex.
   async message(key, { text, images }) {
     const th = this.threads.get(key.slice('codex:'.length));
     const cmd = this.sender?.ready;
