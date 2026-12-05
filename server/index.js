@@ -17,6 +17,7 @@ import { OPENCODE_STATE, OpenCodeCollector } from './opencode.js';
 import { Sources } from './sources.js';
 import { metrics } from './metrics.js';
 import { Notifier } from './notify.js';
+import { WebPush } from './webpush.js';
 import { LocalHistory } from './history.js';
 import { MAX_MESSAGE_BODY, cleanMessage, sweepImages } from './attachments.js';
 import { Inbox, Outbox } from './relay.js';
@@ -33,7 +34,7 @@ const PORT = env.PORT === '0' ? 0 : Number(env.PORT) || 4317;
 const HOST = env.HOST || '127.0.0.1';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const isLoopback = (h) => h === 'localhost' || /^127(\.\d{1,3}){3}$/.test(h) || /^(::1|::ffff:127\.[\d.]+)$/i.test(h);
 // Blocks DNS rebinding: a web page whose domain resolves to 127.0.0.1 could otherwise read the API.
 // Enforced for any loopback bind; binding elsewhere (HOST=0.0.0.0) needs --viewer-password instead.
@@ -191,15 +192,19 @@ const notifyTargets = [
   ...(env.AGENT_HUB_NOTIFY || '').split(/[\s,]+/),
   ...(env.AGENT_HUB_NOTIFY_FILE ? readSecret(env.AGENT_HUB_NOTIFY_FILE).split(/\r?\n/) : []),
 ].map((t) => t.trim()).filter((t) => t && !t.startsWith('#'));
+// --web-push: the same notifications, to the browsers that turn them on (see webpush.js).
+const webPush = env.AGENT_HUB_WEB_PUSH === '1' ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null }) : null;
 let notifier = null;
-if (notifyTargets.length) {
+if (notifyTargets.length || webPush) {
   try {
     notifier = new Notifier({
       targets: notifyTargets, share: env.AGENT_HUB_NOTIFY_SHARE || 'metadata', host: os.hostname(), allowHttp: env.AGENT_HUB_ALLOW_HTTP === '1',
+      sinks: webPush ? [(n) => webPush.notify(n)] : [],
       on: (env.AGENT_HUB_NOTIFY_ON || 'waiting,done').split(',').map((x) => x.trim()).filter(Boolean),
       minSeconds: env.AGENT_HUB_NOTIFY_MIN_SECONDS ? Number(env.AGENT_HUB_NOTIFY_MIN_SECONDS) : 30,
     });
-    console.log(`Notifications on: ${notifier.targets.map((t) => t.label).join(', ')} (sharing: ${notifier.share})`);
+    const to = [...notifier.targets.map((t) => t.label), ...(webPush ? [`web push (${webPush.file ? 'kept in --data-dir' : 'until restart; add --data-dir to keep it'})`] : [])];
+    console.log(`Notifications on: ${to.join(', ')} (sharing: ${notifier.share})`);
   } catch (e) { die(e.message); }
 }
 
@@ -351,6 +356,23 @@ function refuseSend(req, res) {
   return !!why;
 }
 
+// --web-push: the key a browser subscribes with, and its (un)subscription. Anyone who can see the
+// dashboard may get its notifications; a POST must come from a page of this same host.
+async function pushApi(req, res) {
+  if (!webPush) return json(res, 404, { error: 'Web push is off. Start Agent Hub with --web-push.' });
+  if (req.url === '/api/push' && req.method === 'GET') return json(res, 200, { key: webPush.publicKey });
+  let origin;
+  try { origin = new URL(req.headers.origin); } catch { /* checked below */ }
+  if (req.method !== 'POST' || !origin || origin.host !== req.headers.host || !/^https?:$/.test(origin.protocol)) return json(res, 403, { error: 'Bad request' });
+  let body;
+  try { body = JSON.parse(await readBody(req, 8192)); } catch { return json(res, 400, { error: 'Bad request' }); }
+  if (req.url === '/api/push/subscribe') {
+    return webPush.subscribe(body?.subscription) ? json(res, 200, { ok: true }) : json(res, 400, { error: "This browser's push service isn't supported." });
+  }
+  if (req.url === '/api/push/unsubscribe') { webPush.unsubscribe(String(body?.endpoint || '')); return json(res, 200, { ok: true }); }
+  return json(res, 404, { error: 'Not found' });
+}
+
 // Wrong send passwords: after 5 in 5 minutes, nobody can try for 5 minutes.
 let wrongAt = [];
 function unlockRemote(password) {
@@ -437,6 +459,9 @@ function handle(req, res) {
   if (req.url === '/api/send' || req.url === '/api/send/unlock') {
     return (req.url === '/api/send' ? send : unlock)(req, res)
       .catch((e) => { if (!res.headersSent) json(res, 400, { error: e.message }); });
+  }
+  if (req.url === '/api/push' || req.url.startsWith('/api/push/')) {
+    return pushApi(req, res).catch((e) => { if (!res.headersSent) json(res, e.status || 400, { error: e.message }); });
   }
   if (req.url.startsWith('/api/projects')) {
     if (remoteViewer(req)) return json(res, 404, { error: 'The Projects page is only available on this PC itself.' });

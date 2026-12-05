@@ -823,15 +823,67 @@ window.addEventListener('popstate', () => document.body.classList.remove('sheet'
 phone.addEventListener('change', () => { if (!phone.matches) document.body.classList.remove('sheet'); });
 
 function notify(title, body) {
-  if (!state.notify || !document.hidden) return;
+  // With web push the hub sends them itself, also when no tab is open.
+  if (!state.notify || !document.hidden || push.sub) return;
   try { new Notification(title, { body: body.slice(0, 200), tag: title }); } catch { /* unsupported */ }
 }
 
 function renderNotifyBtn() {
   const b = $('#notify');
   b.classList.toggle('on', state.notify);
-  b.textContent = state.notify ? 'Notifications on' : 'Notifications off';
+  b.textContent = state.notify ? (push.sub ? 'Push on' : 'Notifications on') : 'Notifications off';
+  b.title = push.sub ? 'This browser gets a notification when an agent finishes or needs input, even with no tab open'
+    : push.key ? 'Get a notification when an agent finishes or needs input, even with no tab open'
+    : 'Notify me when an agent finishes or needs input (while a tab is open)';
 }
+
+// Web push (--web-push on the server): the Notifications button also subscribes this browser to the
+// hub's own notifications, which arrive with no tab open. iOS only allows it once the dashboard is
+// added to the home screen. Needs https, or this PC.
+const push = { key: null, reg: null, sub: null };
+const b64uOf = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const bytesOf = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const postPush = (what, body) => fetch(`/api/push/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function setupPush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.isSecureContext) return;
+  try {
+    const r = await fetch('/api/push');
+    if (!r.ok) return;
+    const { key } = await r.json();
+    push.reg = await navigator.serviceWorker.register('sw.js');
+    push.key = key;
+    let sub = await push.reg.pushManager.getSubscription();
+    // The server made new keys (restarted without --data-dir): the old subscription is useless.
+    if (sub && b64uOf(sub.options.applicationServerKey) !== key) { await sub.unsubscribe().catch(() => {}); sub = null; }
+    if (sub) { push.sub = sub; await postPush('subscribe', { subscription: sub.toJSON() }); }
+    else if (state.notify) await subscribePush();
+  } catch (e) { console.warn('[push]', e.message); }
+  renderNotifyBtn();
+}
+
+async function subscribePush() {
+  try {
+    const sub = await push.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesOf(push.key) });
+    const r = await postPush('subscribe', { subscription: sub.toJSON() });
+    if (!r.ok) { await sub.unsubscribe().catch(() => {}); throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`); }
+    push.sub = sub;
+  } catch (e) { console.warn('[push]', e.message); push.sub = null; }
+}
+
+async function unsubscribePush() {
+  const sub = push.sub;
+  push.sub = null;
+  if (!sub) return;
+  await postPush('unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+  await sub.unsubscribe().catch(() => {});
+}
+
+// A tapped notification opens its agent in this tab (sw.js).
+navigator.serviceWorker?.addEventListener('message', (ev) => {
+  const hash = ev.data?.open;
+  if (typeof hash === 'string' && /^#\/(live\/[^#]*)?$/.test(hash)) location.hash = hash;
+});
 
 function renderAll() {
   renderCounters();
@@ -982,9 +1034,11 @@ $('#lanes').addEventListener('mouseleave', () => { $('#tip').hidden = true; });
 
 $('#notify').onclick = async () => {
   if (!('Notification' in window)) return;
-  if (!state.notify && Notification.permission !== 'granted') await Notification.requestPermission();
-  state.notify = !state.notify && Notification.permission === 'granted';
+  const on = !state.notify;
+  if (on && Notification.permission !== 'granted') await Notification.requestPermission();
+  state.notify = on && Notification.permission === 'granted';
   store.set('notify', state.notify ? '1' : '0');
+  if (push.reg) await (state.notify ? subscribePush() : unsubscribePush());
   renderNotifyBtn();
 };
 
@@ -997,6 +1051,7 @@ $('#show-ended').onclick = () => {
 };
 
 renderNotifyBtn();
+setupPush();
 renderAxis();
 setInterval(() => updateTimers(), 1000);
 setInterval(() => requestAnimationFrame(drawLanes), 200);

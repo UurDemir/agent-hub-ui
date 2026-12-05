@@ -76,11 +76,13 @@ export function request(target, n) {
 
 export class Notifier {
   // send(target, init): the HTTP call, replaceable in tests.
-  constructor({ targets, share = 'metadata', on = ['waiting', 'done'], minSeconds = 30, host = '', send, allowHttp = false } = {}) {
+  // sinks: more receivers of each notification (n) => void, such as web push (webpush.js).
+  constructor({ targets, share = 'metadata', on = ['waiting', 'done'], minSeconds = 30, host = '', send, allowHttp = false, sinks = [] } = {}) {
     if (!levelOf(share)) throw new Error(`--notify-share must be metadata, activity or full (got "${share}")`);
     const bad = on.filter((e) => !NOTIFY_EVENTS.includes(e));
     if (bad.length) throw new Error(`--notify-on: unknown event ${bad.join(', ')} (use ${NOTIFY_EVENTS.join(', ')})`);
     this.targets = targets.map((t) => parseTarget(t, { allowHttp }));
+    this.sinks = sinks;
     this.share = share;
     this.on = new Set(on);
     this.minMs = Math.max(0, minSeconds) * 1000;
@@ -147,6 +149,7 @@ export class Notifier {
     this.lastByKey.set(n.key, now);
     if (this.lastByKey.size > 2000) this.lastByKey.clear();
     this.sent.push(now);
+    for (const sink of this.sinks) Promise.resolve().then(() => sink(n)).catch((e) => console.error(`[notify] ${e.message}`));
     for (const t of this.targets) {
       Promise.resolve()
         .then(() => this.send(t, request(t, n)))

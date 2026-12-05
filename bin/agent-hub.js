@@ -79,6 +79,9 @@ Push notifications (when an agent needs you or finishes; also without a hub):
       --notify-share <level> What a notification says: metadata (default), activity or full
       --notify-on <events>   waiting,done (default); add machine for hub disconnects
       --notify-min-seconds <n>  Only say "finished" after a turn this long (default 30)
+      --web-push             Let browsers (also a phone with the dashboard on its home screen)
+                             turn on these notifications with the Notifications button; needs
+                             https or this PC. Keep --data-dir so they survive a restart
 
       --metrics              Serve Prometheus metrics (counts only) at /metrics
 
@@ -148,6 +151,7 @@ for (let i = 0; i < args.length; i++) {
     case '--notify-share': process.env.AGENT_HUB_NOTIFY_SHARE = value(); break;
     case '--notify-on': process.env.AGENT_HUB_NOTIFY_ON = value(); break;
     case '--notify-min-seconds': process.env.AGENT_HUB_NOTIFY_MIN_SECONDS = value(); break;
+    case '--web-push': process.env.AGENT_HUB_WEB_PUSH = '1'; break;
     case '--metrics': process.env.AGENT_HUB_METRICS = '1'; break;
     case '--viewer-password':
       process.env.AGENT_HUB_VIEWER_PASSWORD = value();
