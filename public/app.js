@@ -696,7 +696,8 @@ function renderOutbox(host) {
   box.innerHTML = list.map((it) => `<div class="out out-${it.state}" data-out="${esc(it.id)}">
       <span class="out-dot"></span><span class="out-text" title="${esc(what(it))}">${esc(what(it))}${it.text && it.n ? ` <i>+${it.n} image${it.n === 1 ? '' : 's'}</i>` : ''}</span>
       <span class="out-state" title="${esc(it.error || OUT_TIP[it.state] || '')}">${esc(OUT_LABEL[it.state])}${it.error ? `: ${esc(it.error)}` : ''}</span>
-      ${it.state === 'failed' || it.state === 'unknown' ? '<button type="button" class="out-btn" data-out-retry>Retry</button>' : ''}
+      ${it.state === 'failed' ? '<button type="button" class="out-btn" data-out-retry>Retry</button>' : ''}
+      ${it.state === 'unknown' ? '<button type="button" class="out-btn" data-out-retry title="It may have arrived already; this sends it a second time">Send again</button>' : ''}
       ${it.state !== 'sending' ? '<button type="button" class="out-btn" data-out-drop title="Remove from this list">×</button>' : ''}
     </div>`).join('');
 }
