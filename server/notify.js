@@ -142,7 +142,7 @@ export class Notifier {
     const where = [machine, a.project].filter(Boolean).join(' · ');
     const title = event === 'waiting' ? `${a.name} needs you` : event === 'quiet' ? `${a.name} has been quiet for ${Math.round((now - a.lastAt) / 60e3)} min` : `${a.name} finished`;
     // The summary is only present at the levels that allow it (share.js already applied).
-    const detail = this.share === 'full' ? a.lastSay?.text : a.now?.summary;
+    const detail = event === 'waiting' && a.waitingFor ? a.waitingFor : this.share === 'full' ? a.lastSay?.text : a.now?.summary;
     return {
       event, key: a.key, title: title.slice(0, 120), t: now,
       body: [`${tool}${where ? ` · ${where}` : ''}`, detail].filter(Boolean).join('\n').slice(0, 600),

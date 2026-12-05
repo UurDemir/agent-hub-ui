@@ -80,6 +80,8 @@ With `--allow-send` (env `AGENT_HUB_ALLOW_SEND=1`), `/api/send` delivers text to
 
 `test/send.test.js` runs a real server and covers this flow.
 
+Permission prompts can't be answered through this socket (Claude Code 2.1.337 takes only `user` frames and a few `control` actions: rename, delivery receipts, idle notices, artifact replies). What a waiting session asks for is in its session file (`status: "waiting"`, `waitingFor`, e.g. `approve Bash: npm test`), shown as `waitingFor` (redacted, `activity` and up). Answering from the dashboard would need a `PermissionRequest` hook the user installs (it gets `tool_name`/`tool_input`, prints `hookSpecificOutput.decision.behavior` allow/deny, races the terminal dialog, default timeout 10 min); Agent Hub must not write it into `~/.claude` itself.
+
 A collector that can take messages has `message(key, {text, images})` and sets `canMessage`; `Sources.message()` picks it and checks `canMessage` again. Others than Claude Code only when messaging is on (`MESSAGING` in `index.js`), read from each tool's sources:
 - Codex 0.150+: `codex queue --thread <id> --message=<text>`; OpenClaw: `openclaw gateway call chat.send --params=…` with `deliver: false`. Both through `server/cli.js` (argument arrays, no shell, absolute PATH entries only, `AGENT_HUB_*` stripped from the environment).
 - opencode 2.x: `POST /api/session/<id>/prompt` on the loopback service registered in `~/.local/state/opencode/service.json` (or `service-<channel>.json`; `opencode.db` can belong to any of them, see `readServices()`) (its password is read per message and only sent to that loopback address, after `/api/info` confirms the pid). opencode 1.x has no listener.

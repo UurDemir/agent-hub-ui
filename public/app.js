@@ -118,6 +118,7 @@ function shortModel(m) {
 const machineOf = (a) => (a.parent ? a.parent : a).machine || '@local';
 const machineName = (a) => (a.parent ? a.parent : a).machine || state.host;
 function nowText(a) {
+  if (a.status === 'waiting' && a.waitingFor) return a.waitingFor;
   const n = a.now || {};
   if (n.cat === 'mcp') return [n.label, n.summary].filter(Boolean).join(' · ');
   return n.summary || (n.label && n.verb !== 'Thinking' ? n.label : '') || '';

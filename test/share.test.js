@@ -11,6 +11,7 @@ const agent = {
   todos: [{ content: 'write test', status: 'pending' }], outTokens: 10, cost: 0.5, context: 100, toolCount: 3,
   startedAt: 1, lastAt: 2, job: { state: 'running', detail: 'secret detail', intent: 'x', fan: [] },
   subagents: [{ key: 's1/a1', agentId: 'a1', type: 'Explore', description: 'look around', status: 'working', now: { verb: 'Reading', label: 'Read', summary: 'a.js', cat: 'read' } }],
+  waitingFor: 'approve Bash: npm test',
   futureField: 'not listed, never sent',
 };
 
@@ -23,7 +24,7 @@ test('metadata keeps status and numbers but no text from the session', () => {
   assert.equal(a.name, 'app');
   assert.deepEqual(a.now, { verb: 'Running', cat: 'run', since: 1 });
   assert.deepEqual(a.job, { state: 'running' });
-  for (const k of ['cwd', 'title', 'branch', 'lastSay', 'lastPrompt', 'prs', 'todos', 'futureField']) assert.equal(k in a, false, k);
+  for (const k of ['cwd', 'title', 'branch', 'lastSay', 'lastPrompt', 'prs', 'todos', 'waitingFor', 'futureField']) assert.equal(k in a, false, k);
   assert.equal('description' in a.subagents[0], false);
 });
 
@@ -32,6 +33,7 @@ test('activity adds titles, plans and tool summaries but not prompts or replies'
   assert.equal(a.title, 'Fix the login bug');
   assert.equal(a.branch, 'fix/login');
   assert.equal(a.now.summary, 'npm test');
+  assert.equal(a.waitingFor, 'approve Bash: npm test', 'what a waiting session asks for is like a tool summary');
   assert.equal(a.todos.length, 1);
   assert.equal(a.subagents[0].description, 'look around');
   for (const k of ['cwd', 'lastSay', 'lastPrompt', 'futureField']) assert.equal(k in a, false, k);

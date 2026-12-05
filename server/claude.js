@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { saveImages, withImages } from './attachments.js';
 import { sendToSession } from './messaging.js';
+import { redact } from './projects.js';
 import { Tail, Transcript, activity, clip, costRates, transcriptCost } from './parse.js';
 
 const ROOT = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -220,6 +221,9 @@ export class ClaudeCollector extends EventEmitter {
       version: info.version || '',
       status,
       rawStatus: info.status || '',
+      // What a waiting session asks for, as Claude Code writes it to the session file ("approve Bash:
+      // npm test", "input needed"…); it can hold a command, so it is redacted like tool summaries.
+      waitingFor: status === 'waiting' && typeof info.waitingFor === 'string' ? clip(redact(info.waitingFor), 200) : '',
       now: activity(tr, status, { detail: s.job?.detail, since }),
       lastSay: tr.lastSay,
       lastPrompt: tr.lastPrompt,
