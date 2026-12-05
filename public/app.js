@@ -656,7 +656,51 @@ function renderCompose(host, a) {
           ? esc(state.unlockError)
           : 'Messaging is on, but not in this tab. Open the one-use link Agent Hub printed in its terminal.'}</div>`
         : '';
+  if (mode !== 'none') host.insertAdjacentHTML('beforeend', '<div class="compose-out"></div>');
+  renderOutbox(host);
 }
+
+// Messages sent from this tab, per session (newest last), and what became of each: sending, sent
+// (the session's tool took it), seen (it shows up as a prompt in the session), failed or unknown
+// (a hub got no answer from the machine). Kept in memory only; images only until delivered.
+const outbox = new Map();
+const OUTBOX_KEEP = 4;
+const OUT_LABEL = { sending: 'Sending…', sent: 'Delivered', seen: 'Seen by the session', failed: 'Not delivered', unknown: 'No confirmation' };
+const OUT_TIP = {
+  sent: 'Handed to the session. It is marked seen once it shows up in the session’s timeline.',
+  seen: 'The session took it: it is in its timeline.',
+};
+const msgSig = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const seenPrompts = new WeakSet();
+
+// Marks messages of `key` that `events` show the session took; returns whether any changed.
+function markSeen(key, events) {
+  let changed = false;
+  for (const it of outbox.get(key) || []) {
+    if ((it.state !== 'sent' && it.state !== 'unknown') || !it.text) continue;
+    const want = msgSig(it.text);
+    const e = events.find((x) => x.kind === 'prompt' && !seenPrompts.has(x) && (!x.t || x.t >= it.at - 120e3) && msgSig(x.text).startsWith(want));
+    if (!e) continue;
+    seenPrompts.add(e);
+    Object.assign(it, { state: 'seen', error: '', images: null });
+    changed = true;
+  }
+  return changed;
+}
+
+function renderOutbox(host) {
+  const box = host?.querySelector(':scope > .compose-out');
+  if (!box) return;
+  const list = outbox.get(host.dataset.key) || [];
+  const what = (it) => it.text || `${it.n} image${it.n === 1 ? '' : 's'}`;
+  box.innerHTML = list.map((it) => `<div class="out out-${it.state}" data-out="${esc(it.id)}">
+      <span class="out-dot"></span><span class="out-text" title="${esc(what(it))}">${esc(what(it))}${it.text && it.n ? ` <i>+${it.n} image${it.n === 1 ? '' : 's'}</i>` : ''}</span>
+      <span class="out-state" title="${esc(it.error || OUT_TIP[it.state] || '')}">${esc(OUT_LABEL[it.state])}${it.error ? `: ${esc(it.error)}` : ''}</span>
+      ${it.state === 'failed' || it.state === 'unknown' ? '<button type="button" class="out-btn" data-out-retry>Retry</button>' : ''}
+      ${it.state !== 'sending' ? '<button type="button" class="out-btn" data-out-drop title="Remove from this list">×</button>' : ''}
+    </div>`).join('');
+}
+function renderOutboxes() { for (const host of document.querySelectorAll('.compose[data-key]')) renderOutbox(host); }
 
 // Images waiting in a message box, as { b64, url }. The server checks them again (attachments.js).
 const MAX_IMAGES = 4;
@@ -690,21 +734,27 @@ async function addImages(form, files) {
   }
 }
 
-async function sendMessage(form) {
+function sendMessage(form) {
   const key = form.closest('[data-key]')?.dataset.key;
   const box = form.querySelector('textarea');
-  const msg = form.querySelector('.compose-msg');
   const text = box.value.trim();
   const images = imagesOf(form);
-  if (!key || (!text && !images.length) || form.classList.contains('busy')) return;
-  form.classList.add('busy');
-  msg.className = 'compose-msg';
-  msg.textContent = 'Sending…';
+  if (!key || (!text && !images.length)) return;
+  const it = { id: Math.random().toString(36).slice(2), text, images: images.map((x) => x.b64), n: images.length, state: 'sending', error: '', at: Date.now() };
+  outbox.set(key, [...(outbox.get(key) || []), it].slice(-OUTBOX_KEEP));
+  box.value = '';
+  setImages(form, []);
+  deliverMessage(key, it);
+}
+
+async function deliverMessage(key, it) {
+  Object.assign(it, { state: 'sending', error: '', at: Date.now() });
+  renderOutboxes();
   try {
     const r = await fetch('/api/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Agent-Hub-Token': state.sendToken },
-      body: JSON.stringify({ key, text, images: images.map((x) => x.b64) }),
+      body: JSON.stringify({ key, text: it.text, images: it.images || [] }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.status === 403 && /locked in this tab/.test(d.error)) { // the token expired
@@ -712,16 +762,16 @@ async function sendMessage(form) {
       state.sendToken = null;
       state.unlockError = d.error;
     }
-    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-    box.value = '';
-    setImages(form, []);
-    // The socket gives no delivery receipt; the transcript does, as a YOU · HUB timeline entry.
-    msg.textContent = 'Sent. It appears in the timeline once the session takes it.';
+    if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
+    // Claude Code's socket gives no receipt; the session's transcript does (markSeen).
+    Object.assign(it, { state: 'sent', images: null });
+    markSeen(key, state.events.get(key) || []);
   } catch (e) {
-    msg.classList.add('err');
-    msg.textContent = e.message;
+    // A hub that got no answer from the machine can't tell whether the session took it.
+    Object.assign(it, { state: e.status === 504 && /may have been delivered/.test(e.message) ? 'unknown' : 'failed', error: e.message });
   }
-  form.classList.remove('busy');
+  if (!state.sendToken) { renderDetail(); if (typeof renderCanvas === 'function') renderCanvas(); }
+  renderOutboxes();
 }
 
 function renderFeed() {
@@ -805,6 +855,7 @@ function connect() {
     const { key, events } = JSON.parse(m.data);
     addEvents(key, events);
     if (key === state.selected) renderFeed();
+    if (outbox.has(key) && markSeen(key, events)) renderOutboxes();
     pulse(key);
     canvasActivity(key);
   });
@@ -863,6 +914,15 @@ document.addEventListener('submit', (ev) => {
   if (!ev.target.matches('.compose-form')) return;
   ev.preventDefault();
   sendMessage(ev.target);
+});
+document.addEventListener('click', (ev) => {
+  const out = ev.target.closest('[data-out]');
+  const key = out?.closest('[data-key]')?.dataset.key;
+  if (!key) return;
+  const list = outbox.get(key) || [];
+  const it = list.find((x) => x.id === out.dataset.out);
+  if (it && ev.target.closest('[data-out-retry]')) deliverMessage(key, it);
+  if (it && ev.target.closest('[data-out-drop]')) { outbox.set(key, list.filter((x) => x !== it)); renderOutboxes(); }
 });
 document.addEventListener('click', (ev) => {
   const form = ev.target.closest('.compose-form');

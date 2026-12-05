@@ -310,7 +310,22 @@ h2 { font: 600 12px var(--mono); letter-spacing: .1em; text-transform: uppercase
 .compose-msg { font: 11px var(--mono); color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .compose-msg.err { color: var(--c-error); }
 .compose-msg code { color: var(--muted); }
-.compose .busy .btn { opacity: .5; pointer-events: none; }
+.compose-out:empty { display: none; }
+.compose-out { margin-top: 8px; display: grid; gap: 3px; }
+.out { display: flex; align-items: center; gap: 8px; font: 11px var(--mono); color: var(--muted); min-width: 0; }
+.out-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--dim); }
+.out-sending .out-dot { animation: blink 1s infinite; }
+.out-sent .out-dot { background: var(--done); }
+.out-seen .out-dot { background: var(--working); }
+.out-failed .out-dot { background: var(--c-error); }
+.out-unknown .out-dot { background: var(--waiting); }
+.out-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.out-text i { color: var(--dim); font-style: normal; }
+.out-state { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.out-failed .out-state { color: var(--c-error); }
+.out-unknown .out-state { color: var(--waiting); }
+.out-btn { flex: none; background: none; border: 1px solid var(--line2); border-radius: 4px; color: var(--muted); font: 11px var(--mono); padding: 1px 6px; cursor: pointer; }
+.out-btn:hover { color: var(--text); border-color: var(--dim); }
 
 .feed-h { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px 6px; }
 .feed { overflow-y: auto; padding: 0 8px 16px; flex: 1; }
