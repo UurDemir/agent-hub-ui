@@ -482,7 +482,8 @@ function handle(req, res) {
     return res.end(metrics({ agents: agents(), machines: machines(), others: others(), host: os.hostname() }));
   }
   if (req.url === '/api/timeline' || req.url.startsWith('/api/timeline?')) {
-    return json(res, 200, statusLog.spans(new URL(req.url, 'http://x').searchParams.get('hours')));
+    const levelNow = (name) => hub?.machines.get(name)?.share || null;
+    return json(res, 200, statusLog.spans(new URL(req.url, 'http://x').searchParams.get('hours'), Date.now(), levelNow));
   }
   if (req.url === '/api/agents') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
