@@ -61,9 +61,9 @@ test('notifications reach every subscriber, readable only by it; gone subscripti
   const wp = new WebPush({ dataDir: dir, send });
   const a = sub('https://fcm.googleapis.com/fcm/send/a');
   const gone = sub('https://fcm.googleapis.com/fcm/send/gone');
-  assert.ok(wp.subscribe(a));
-  assert.ok(wp.subscribe(gone));
-  assert.equal(wp.subscribe(sub('https://evil.example/x')), false);
+  assert.equal(wp.subscribe(a), null);
+  assert.equal(wp.subscribe(gone), null);
+  assert.match(wp.subscribe(sub('https://evil.example/x')), /isn't supported/);
   if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'web-push.json')).mode & 0o777, 0o600);
 
   await wp.notify({ event: 'waiting', key: 'k1', title: 'proj needs you', body: 'Claude Code · proj', agent: { key: 'k1' }, t: 1 });
@@ -93,4 +93,25 @@ test('notifications reach every subscriber, readable only by it; gone subscripti
   assert.deepEqual(again.subs.map((s) => s.endpoint), ['https://fcm.googleapis.com/fcm/send/a']);
   again.unsubscribe('https://fcm.googleapis.com/fcm/send/a');
   assert.deepEqual(new WebPush({ dataDir: dir, send }).subs, []);
+});
+
+test('subscriptions end with the viewer password they were made under, and a full list refuses new ones', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-push-'));
+  const wp = new WebPush({ dataDir: dir, epoch: 'pw1' });
+  assert.equal(wp.subscribe(sub('https://fcm.googleapis.com/fcm/send/1')), null);
+  assert.equal(new WebPush({ dataDir: dir, epoch: 'pw1' }).subs.length, 1);
+  const changed = new WebPush({ dataDir: dir, epoch: 'pw2' });
+  assert.equal(changed.subs.length, 0, 'a new viewer password drops the old subscriptions');
+  assert.equal(changed.publicKey, wp.publicKey);
+
+  // 10 a minute at most, then 50 in all; the existing ones are never pushed out.
+  let t = 0;
+  for (let i = 0; i < 10; i++) assert.equal(changed.subscribe(sub(`https://fcm.googleapis.com/fcm/send/a${i}`), t), null);
+  assert.match(changed.subscribe(sub('https://fcm.googleapis.com/fcm/send/x'), t), /Too many new/);
+  t = 61e3;
+  for (let i = 10; i < 50; i++) { t += 7e3; assert.equal(changed.subscribe(sub(`https://fcm.googleapis.com/fcm/send/a${i}`), t), null, String(i)); }
+  t += 61e3;
+  assert.match(changed.subscribe(sub('https://fcm.googleapis.com/fcm/send/x'), t), /Already 50/);
+  assert.equal(changed.subs[0].endpoint, 'https://fcm.googleapis.com/fcm/send/a0');
+  assert.equal(changed.subscribe(sub('https://fcm.googleapis.com/fcm/send/a3'), t), null, 'a browser already on the list is fine');
 });

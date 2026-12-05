@@ -6,7 +6,9 @@
 // What a message says is notify.js's text at --notify-share (default metadata).
 //
 // Keys and subscriptions live in <data dir>/web-push.json (0600) with --data-dir, otherwise only in
-// memory: a restart then asks each browser to subscribe again.
+// memory: a restart then asks each browser to subscribe again. Each subscription remembers the viewer
+// password it was made under (`epoch`, a hash of it): changing or removing --viewer-password drops
+// them all, so someone who lost access stops getting notifications too.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import path from 'node:path';
 // a subscription can't make this server send requests to any other address.
 const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^([a-z0-9-]+\.)*push\.services\.mozilla\.com$/, /^([a-z0-9-]+\.)*push\.apple\.com$/, /^([a-z0-9-]+\.)*notify\.windows\.com$/];
 const MAX_SUBS = 50;
+const RATE = { max: 10, ms: 60e3 }; // new subscriptions per minute
 const TIMEOUT_MS = 10e3;
 // The contact the push services ask for ("sub"): the project's page, never anyone's address.
 const CONTACT = 'https://www.npmjs.com/package/agent-hub-ui';
@@ -69,7 +72,9 @@ function loadKeys(jwk) {
 
 export class WebPush {
   // send(url, init): the HTTP call, replaceable in tests.
-  constructor({ dataDir = null, send, log = console } = {}) {
+  constructor({ dataDir = null, epoch = '', send, log = console } = {}) {
+    this.epoch = String(epoch);
+    this.added = [];
     this.file = dataDir ? path.join(dataDir, 'web-push.json') : null;
     this.log = log;
     this.send = send || ((url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) }));
@@ -77,8 +82,9 @@ export class WebPush {
     let saved = null;
     try { saved = this.file && JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
     try { this.keys = loadKeys(saved?.vapid); } catch { this.keys = loadKeys(null); saved = null; }
-    this.subs = (Array.isArray(saved?.subs) ? saved.subs : []).map((s) => cleanSubscription({ endpoint: s.endpoint, keys: s })).filter(Boolean);
-    if (!saved) this.save();
+    const kept = (Array.isArray(saved?.subs) ? saved.subs : []).filter((s) => s?.epoch === this.epoch);
+    this.subs = kept.map((s) => cleanSubscription({ endpoint: s.endpoint, keys: s })).filter(Boolean).map((s) => ({ ...s, epoch: this.epoch }));
+    if (!saved || this.subs.length !== (saved.subs?.length || 0)) this.save();
   }
 
   get publicKey() { return this.keys.publicRaw; }
@@ -93,12 +99,19 @@ export class WebPush {
     } catch (e) { this.log.error(`[web-push] can't save ${this.file}: ${e.message}`); }
   }
 
-  subscribe(raw) {
+  // Returns null, or why the subscription was refused. A full list refuses new browsers rather than
+  // dropping old ones, so nobody can push the others out.
+  subscribe(raw, now = Date.now()) {
     const s = cleanSubscription(raw);
-    if (!s) return false;
-    this.subs = [...this.subs.filter((x) => x.endpoint !== s.endpoint), s].slice(-MAX_SUBS);
+    if (!s) return "This browser's push service isn't supported.";
+    if (this.subs.some((x) => x.endpoint === s.endpoint)) return null;
+    this.added = this.added.filter((t) => now - t < RATE.ms);
+    if (this.added.length >= RATE.max) return 'Too many new subscriptions. Try again in a minute.';
+    if (this.subs.length >= MAX_SUBS) return `Already ${MAX_SUBS} browsers get these notifications; turn them off in one first.`;
+    this.added.push(now);
+    this.subs = [...this.subs, { ...s, epoch: this.epoch }];
     this.save();
-    return true;
+    return null;
   }
 
   unsubscribe(endpoint) {

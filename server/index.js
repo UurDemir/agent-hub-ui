@@ -193,7 +193,9 @@ const notifyTargets = [
   ...(env.AGENT_HUB_NOTIFY_FILE ? readSecret(env.AGENT_HUB_NOTIFY_FILE).split(/\r?\n/) : []),
 ].map((t) => t.trim()).filter((t) => t && !t.startsWith('#'));
 // --web-push: the same notifications, to the browsers that turn them on (see webpush.js).
-const webPush = env.AGENT_HUB_WEB_PUSH === '1' ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null }) : null;
+const webPush = env.AGENT_HUB_WEB_PUSH === '1'
+  ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null, epoch: crypto.createHash('sha256').update(viewerHash || 'none').digest('hex').slice(0, 16) })
+  : null;
 let notifier = null;
 if (notifyTargets.length || webPush) {
   try {
@@ -367,7 +369,8 @@ async function pushApi(req, res) {
   let body;
   try { body = JSON.parse(await readBody(req, 8192)); } catch { return json(res, 400, { error: 'Bad request' }); }
   if (req.url === '/api/push/subscribe') {
-    return webPush.subscribe(body?.subscription) ? json(res, 200, { ok: true }) : json(res, 400, { error: "This browser's push service isn't supported." });
+    const no = webPush.subscribe(body?.subscription);
+    return no ? json(res, 400, { error: no }) : json(res, 200, { ok: true });
   }
   if (req.url === '/api/push/unsubscribe') { webPush.unsubscribe(String(body?.endpoint || '')); return json(res, 200, { ok: true }); }
   return json(res, 404, { error: 'Not found' });
