@@ -278,6 +278,7 @@ function cardHTML(a) {
       <span class="dot"></span><span class="status">${STATUS_LABEL[a.status] || a.status}</span>
       ${kindTag(a)}
       ${state.clashes?.has(a.key) ? `<span class="tag warn" title="${esc(clashTip(state.clashes.get(a.key)))}">same file</span>` : ''}
+      ${isQuiet(a) ? `<span class="tag warn" title="Still working, but nothing new for ${Math.round((Date.now() - a.lastAt) / 60e3)} minutes: hung, waiting on something, or a long command">quiet</span>` : ''}
       <span class="spacer"></span>
       <span title="Last activity">${a.lastAt ? `<span data-since="${a.lastAt}"></span> ago` : ''}</span>
     </div>
@@ -346,6 +347,12 @@ function checkClashes() {
   }
   clashIds = ids;
 }
+
+// Working, but nothing new for 15 minutes (the same rule as --notify-on quiet).
+const QUIET_MS = 15 * 60e3;
+const isQuiet = (a) => a.status === 'working' && Number(a.lastAt) > 0 && Date.now() - a.lastAt >= QUIET_MS;
+// A quiet session sends no updates, so look again now and then.
+setInterval(() => { if (state.agents.some(isQuiet)) renderCards(); }, 30e3);
 
 function renderCards() {
   checkClashes();

@@ -63,6 +63,25 @@ test('machine connects and disconnects are opt-in', async () => {
   assert.throws(() => new Notifier({ targets: ['webhook:https://x/y'], on: ['bogus'] }), /unknown event/);
 });
 
+test('a session working with nothing new for 15 minutes is reported once (opt-in)', async () => {
+  const { n, sent } = notifier({ on: ['quiet'] });
+  const M = 60e3;
+  n.check([agent('working', { lastAt: 1 })], null, 1);
+  n.check([agent('working', { lastAt: 1 })], null, 14 * M);
+  n.check([agent('working', { lastAt: 1 })], null, 15 * M + 1);
+  n.check([agent('working', { lastAt: 1 })], null, 16 * M);  // already said
+  n.check([agent('working', { lastAt: 20 * M })], null, 20 * M); // it moved on
+  n.check([agent('working', { lastAt: 20 * M })], null, 40 * M); // quiet again
+  n.check([agent('idle', { lastAt: 20 * M })], null, 60 * M);
+  await flush();
+  assert.deepEqual(sent.map((s) => s.body.title), ['shop has been quiet for 15 min', 'shop has been quiet for 20 min']);
+  const { n: off, sent: none } = notifier();
+  off.check([agent('working', { lastAt: 1 })], null, 1);
+  off.check([agent('working', { lastAt: 1 })], null, 20 * M);
+  await flush();
+  assert.equal(none.length, 0, 'not without --notify-on quiet');
+});
+
 test('targets: each service gets its own request, and secrets stay out of the label', () => {
   const ntfy = parseTarget('ntfy:https://me:s3cret@ntfy.example/agents');
   assert.equal(ntfy.url.href, 'https://ntfy.example/agents', 'credentials move to a header');

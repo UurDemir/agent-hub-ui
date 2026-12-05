@@ -223,18 +223,7 @@ function renderUsage() {
       <div class="us-card"><b>${l.priced ? fmtUsd(tot.cost) : '—'}</b><span>estimated cost</span></div>
       <div class="us-card"><b>${sessions}</b><span>sessions</span></div>
     </div>`;
-    // One bar per day, every day of the period (empty days too).
-    const byDay = new Map(l.byDay.map((d) => [d.day, d]));
-    const days = [];
-    for (let i = l.days - 1; i >= 0; i--) {
-      const t = new Date(Date.now() - i * 86400e3);
-      const key = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-      days.push({ key, t, d: byDay.get(key) });
-    }
-    const metric = l.priced ? (d) => d?.cost || 0 : (d) => d?.out || 0;
-    const max = Math.max(...days.map((x) => metric(x.d)), 1e-9);
-    html += `<div><div class="us-chart">${days.map((x) => `<div class="us-bar" style="height:${Math.max(1, (metric(x.d) / max) * 100).toFixed(1)}%" title="${esc(x.t.toLocaleDateString())}: ${x.d ? `${fmtK(x.d.out)} output tokens${l.priced ? ` · ${fmtUsd(x.d.cost)}` : ''}` : 'no sessions'}"></div>`).join('')}</div>
-      <div class="us-axis"><span>${esc(days[0].t.toLocaleDateString())}</span><span>${l.priced ? 'estimated cost per day' : 'output tokens per day'}</span><span>today</span></div></div>`;
+    html += dayChart(l.byDay, l.days, l.priced);
     // Today against the daily budget (kept in this browser).
     const today = l.priced ? (l.byDay.find((d) => d.day === todayKey())?.cost || 0) : null;
     const over = BUDGET.usd && today != null && today >= BUDGET.usd;
@@ -260,6 +249,18 @@ function renderUsage() {
     </div>`;
   }
   if (u.machines) {
+    // On a hub: every reporting machine's sessions, per day and per tool, as they reported them.
+    const priced = (u.machinesByDay || []).some((d) => d.priced);
+    if (u.machinesByDay?.length) {
+      html += `<section class="panel"><div class="panel-h"><h2>All machines</h2><span class="sub">sessions reporting to this hub, by the day of their last activity</span></div>
+        <div class="us-pad">${dayChart(u.machinesByDay, HS.days, priced)}</div></section>`;
+    }
+    if (u.machinesByKind?.length) {
+      const KIND_NAME = { claude: 'Claude Code', codex: 'Codex', openclaw: 'OpenClaw', gemini: 'Gemini CLI', copilot: 'Copilot CLI', opencode: 'opencode' };
+      html += `<section class="panel"><div class="panel-h"><h2>By tool</h2><span class="sub">on all machines; only tools that record a cost have one</span></div>
+        <table class="us-table"><thead><tr><th>Tool</th><th>Sessions</th><th>Output</th><th>Cost</th></tr></thead><tbody>
+        ${u.machinesByKind.map((k) => `<tr><td>${esc(KIND_NAME[k.kind] || k.kind)}</td><td>${Number(k.sessions)}</td><td>${fmtK(k.out)}</td><td>${k.priced ? fmtUsd(k.cost) : '—'}</td></tr>`).join('')}</tbody></table></section>`;
+    }
     html += `<section class="panel"><div class="panel-h"><h2>By machine</h2><span class="sub">sessions this hub saw, with the tokens and cost each machine reported</span></div>
       ${u.machines.length ? `<table class="us-table"><thead><tr><th>Machine</th><th>Sessions</th><th>Output</th><th>Cost</th></tr></thead><tbody>
         ${u.machines.map((m) => `<tr><td>${esc(m.machine)}</td><td>${m.sessions}</td><td>${fmtK(m.out)}</td><td>${m.priced ? fmtUsd(m.cost) : '—'}</td></tr>`).join('')}</tbody></table>` : '<div class="pj-empty">No machine has reported a session in this period.</div>'}
@@ -268,6 +269,21 @@ function renderUsage() {
   if (!l && !u.machines) html += '<div class="pj-empty">Usage is only available on the PC itself, or on a hub.</div>';
   host.innerHTML = html;
   bindUsage();
+}
+
+// One bar per day, every day of the period (empty days too). rows: [{ day: 'YYYY-MM-DD', out, cost }].
+function dayChart(rows, n, priced) {
+  const byDay = new Map(rows.map((d) => [d.day, d]));
+  const days = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const t = new Date(Date.now() - i * 86400e3);
+    const key = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    days.push({ key, t, d: byDay.get(key) });
+  }
+  const metric = priced ? (d) => d?.cost || 0 : (d) => d?.out || 0;
+  const max = Math.max(...days.map((x) => metric(x.d)), 1e-9);
+  return `<div><div class="us-chart">${days.map((x) => `<div class="us-bar" style="height:${Math.max(1, (metric(x.d) / max) * 100).toFixed(1)}%" title="${esc(x.t.toLocaleDateString())}: ${x.d ? `${fmtK(x.d.out)} output tokens${priced ? ` · ${fmtUsd(x.d.cost)}` : ''}` : 'no sessions'}"></div>`).join('')}</div>
+      <div class="us-axis"><span>${esc(days[0].t.toLocaleDateString())}</span><span>${priced ? 'estimated cost per day' : 'output tokens per day'}</span><span>today</span></div></div>`;
 }
 
 function bindUsage() {

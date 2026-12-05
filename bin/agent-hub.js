@@ -77,7 +77,8 @@ Push notifications (when an agent needs you or finishes; also without a hub):
                              (repeatable, or $AGENT_HUB_NOTIFY)
       --notify-file <file>   Targets from a file, one per line (keeps tokens out of a service)
       --notify-share <level> What a notification says: metadata (default), activity or full
-      --notify-on <events>   waiting,done (default); add machine for hub disconnects
+      --notify-on <events>   waiting,done (default); add machine for hub disconnects,
+                             quiet for a session working with nothing new for 15 minutes
       --notify-min-seconds <n>  Only say "finished" after a turn this long (default 30)
       --web-push             Let browsers (also a phone with the dashboard on its home screen)
                              turn on these notifications with the Notifications button; needs

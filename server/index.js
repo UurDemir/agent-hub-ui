@@ -19,7 +19,7 @@ import { metrics } from './metrics.js';
 import { Notifier } from './notify.js';
 import { WebPush } from './webpush.js';
 import { StatusLog } from './timeline.js';
-import { LocalHistory } from './history.js';
+import { LocalHistory, dayOf } from './history.js';
 import { MAX_MESSAGE_BODY, cleanMessage, sweepImages } from './attachments.js';
 import { Inbox, Outbox } from './relay.js';
 import { CliCheck } from './cli.js';
@@ -311,24 +311,35 @@ async function historyApi(req, res) {
   if (u.pathname === '/api/usage') {
     const days = Math.min(120, Math.max(1, Number(u.searchParams.get('days')) || 30));
     const since = Date.now() - days * 86400e3;
-    let machinesUsage = null;
+    let machinesUsage = null, machinesByDay = null, machinesByKind = null;
     if (hub) {
-      const rows = new Map();
+      // Per machine, per day (of each session's last activity) and per tool, from what they reported.
+      const rows = new Map(), byDay = new Map(), byKind = new Map();
+      const bump = (map, k, init, out, cost, priced) => {
+        const r = map.get(k) || { ...init, sessions: 0, out: 0, cost: 0, priced: false };
+        r.sessions++;
+        r.out += out;
+        r.cost += cost;
+        if (priced) r.priced = true;
+        map.set(k, r);
+      };
       const add = (machine, a, t) => {
         if (!(t >= since)) return;
-        const r = rows.get(machine) || { machine, sessions: 0, out: 0, cost: 0, priced: false };
-        r.sessions++;
-        r.out += (Number(a.outTokens) || 0) + (a.subagents || []).reduce((n, s) => n + (Number(s.outTokens) || 0), 0);
-        const c = (typeof a.cost === 'number' ? a.cost : 0) + (a.subagents || []).reduce((n, s) => n + (typeof s.cost === 'number' ? s.cost : 0), 0);
-        if (typeof a.cost === 'number') r.priced = true;
-        r.cost += c;
-        rows.set(machine, r);
+        const out = (Number(a.outTokens) || 0) + (a.subagents || []).reduce((n, s) => n + (Number(s.outTokens) || 0), 0);
+        const cost = (typeof a.cost === 'number' ? a.cost : 0) + (a.subagents || []).reduce((n, s) => n + (typeof s.cost === 'number' ? s.cost : 0), 0);
+        const priced = typeof a.cost === 'number';
+        bump(rows, machine, { machine }, out, cost, priced);
+        bump(byDay, dayOf(t), { day: dayOf(t) }, out, cost, priced);
+        const kind = ['codex', 'openclaw', 'gemini', 'copilot', 'opencode'].includes(a.kind) ? a.kind : 'claude';
+        bump(byKind, kind, { kind }, out, cost, priced);
       };
       for (const a of hub.snapshot()) add(a.machine, a, a.lastAt);
       for (const h of hub.history({ limit: 100000 })) add(h.machine, h.agent, h.endedAt);
       machinesUsage = [...rows.values()].sort((a, b) => b.out - a.out);
+      machinesByDay = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+      machinesByKind = [...byKind.values()].sort((a, b) => b.out - a.out);
     }
-    return json(res, 200, { local: mine ? await history.usageReport(days) : null, machines: machinesUsage });
+    return json(res, 200, { local: mine ? await history.usageReport(days) : null, machines: machinesUsage, machinesByDay, machinesByKind });
   }
   const rest = decode(u.pathname.slice('/api/history'.length).replace(/^\/+/, ''));
   if (rest == null) return json(res, 400, { error: 'Bad request' });

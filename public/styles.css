@@ -916,3 +916,4 @@ a.tl-row:hover { background: var(--panel2); }
   .us-table { display: block; overflow-x: auto; }
   .us-table th, .us-table td { padding: 6px 8px; }
 }
+.us-pad { padding: 12px 16px 14px; }
