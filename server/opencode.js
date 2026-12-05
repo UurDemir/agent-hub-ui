@@ -50,12 +50,23 @@ export function opencodeDbs(dir) {
 
 // opencode 2.x's background service, from the file it registers itself in (packages/client/src/
 // service.ts): { url, pid, version, password }. Only a live process on a loopback http address counts.
-// A database of another channel (opencode-<channel>.db) belongs to service-<channel>.json.
+// A database of another channel (opencode-<channel>.db) belongs to service-<channel>.json. opencode.db
+// is the latest channel's (service.json), but also the prod channel's and that of any channel run with
+// OPENCODE_DISABLE_CHANNEL_DB=1, which still register as service-<channel>.json
+// (packages/cli/src/database-path.ts, services/service-config.ts). So for opencode.db every live
+// registration is a candidate, service.json first; a service that doesn't know the session says so.
 export const OPENCODE_STATE = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'opencode');
-export function readService(dir, dbFile) {
+export function readServices(dir, dbFile) {
   const channel = /^opencode(-[\w.-]+)?\.db$/.exec(path.basename(dbFile))?.[1] || '';
+  const names = channel ? [`service${channel}.json`]
+    : ['service.json', ...readdir(dir).filter((f) => /^service-[\w.-]+\.json$/.test(f)).sort()];
+  return names.map((name) => readRegistration(path.join(dir, name))).filter(Boolean);
+}
+export const readService = (dir, dbFile) => readServices(dir, dbFile)[0] || null;
+
+function readRegistration(file) {
   let info;
-  try { info = JSON.parse(fs.readFileSync(path.join(dir, `service${channel}.json`), 'utf8')); } catch { return null; }
+  try { info = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   let url;
   try { url = new URL(info.url); } catch { return null; }
   if (url.protocol !== 'http:' || !/^(127(\.\d{1,3}){3}|localhost|\[::1\])$/.test(url.hostname) || !Number.isInteger(info.pid) || info.pid <= 0) return null;
@@ -686,28 +697,35 @@ export class OpenCodeCollector extends EventEmitter {
 
   // opencode 2.x: the TUI is a client of a background service on this machine, which takes prompts
   // over HTTP (packages/protocol/src/groups/session.ts, session.prompt). The service's password is
-  // read for each message and only ever sent to the loopback address it registered.
+  // read for each message and only ever sent to the loopback address it registered. Last checked
+  // against the source of opencode 2.4.5 (December 2026).
   async message(key, { text, images }) {
     const s = [...this.sessions.values()].find((x) => this.keyOf(x) === key);
-    const svc = s && this.canMessage(s, this.children().get(s.id) || []) && readService(this.stateDir, s.file);
-    if (!svc) throw Object.assign(new Error('That session is not running'), { status: 404 });
-    const call = async (url, opts = {}) => {
-      try {
-        return await fetch(new URL(url, svc.url), { redirect: 'error', signal: AbortSignal.timeout(8000), ...opts,
-          headers: { ...opts.headers, ...(svc.password ? { Authorization: `Basic ${Buffer.from(`opencode:${svc.password}`).toString('base64')}` } : {}) } });
-      } catch { throw new Error('Could not reach opencode.'); } // fetch errors can name the address
-    };
-    const info = await call('/api/info').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (info?.pid !== svc.pid) throw new Error('opencode\'s service did not answer as expected.');
+    const svcs = s && this.canMessage(s, this.children().get(s.id) || []) ? readServices(this.stateDir, s.file) : [];
+    if (!svcs.length) throw Object.assign(new Error('That session is not running'), { status: 404 });
     const files = images.map((b64, i) => {
       const type = imageType(Buffer.from(b64, 'base64'));
       return { uri: `data:image/${type === 'jpg' ? 'jpeg' : type};base64,${b64}`, name: `image-${i + 1}.${type}` };
     });
-    const r = await call(`/api/session/${encodeURIComponent(s.id)}/prompt`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, delivery: 'queue', ...(files.length ? { files } : {}) }),
-    });
-    if (!r.ok) throw new Error(`opencode refused the message (HTTP ${r.status}).`);
+    let last;
+    for (const svc of svcs) {
+      const call = async (url, opts = {}) => {
+        try {
+          return await fetch(new URL(url, svc.url), { redirect: 'error', signal: AbortSignal.timeout(8000), ...opts,
+            headers: { ...opts.headers, ...(svc.password ? { Authorization: `Basic ${Buffer.from(`opencode:${svc.password}`).toString('base64')}` } : {}) } });
+        } catch { throw new Error('Could not reach opencode.'); } // fetch errors can name the address
+      };
+      const info = await call('/api/info').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (info?.pid !== svc.pid) { last = new Error("opencode's service did not answer as expected."); continue; }
+      const r = await call(`/api/session/${encodeURIComponent(s.id)}/prompt`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, delivery: 'queue', ...(files.length ? { files } : {}) }),
+      });
+      if (r.ok) return;
+      last = new Error(`opencode refused the message (HTTP ${r.status}).`);
+      if (r.status !== 404) break; // only "no such session" means another service may have it
+    }
+    throw last;
   }
 
   status(s, children = []) {

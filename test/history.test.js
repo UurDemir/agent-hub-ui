@@ -7,7 +7,7 @@ import path from 'node:path';
 // A fake ~/.claude, set before claude.js reads CLAUDE_CONFIG_DIR.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-history-'));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { LocalHistory, dayOf } = await import('../server/history.js');
+const { LocalHistory, dayOf, hourOfWeek } = await import('../server/history.js');
 
 const t = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const write = (folder, id, records, ageH = 0) => {
@@ -75,6 +75,12 @@ test('usage adds up tokens per day, project and model, priced from cost-state', 
   assert.equal(u.byModel[0].model, 'claude-opus-5-5');
   assert.ok(u.byDay.every((d) => /^\d{4}-\d\d-\d\d$/.test(d.day)));
   assert.ok(u.byDay.some((d) => d.day === dayOf(Date.now() - 30 * 3600e3) && d.cost > 0));
+  // Replies per local hour of the week, the same replies the days count.
+  assert.equal(u.byHour.length, 168);
+  assert.ok(u.byHour.reduce((n, x) => n + x, 0) > 0);
+  assert.ok(u.byHour[hourOfWeek(Date.now() - 30 * 3600e3)] > 0);
+  assert.equal(hourOfWeek(new Date(2026, 11, 7, 0, 30).getTime()), 0, 'Monday 00:30');
+  assert.equal(hourOfWeek(new Date(2026, 11, 6, 23, 30).getTime()), 167, 'Sunday 23:30');
   const short = await h.usageReport(1);
   assert.equal(short.byDay.reduce((n, d) => n + d.out, 0) <= 55, true);
   fs.rmSync(home, { recursive: true, force: true });

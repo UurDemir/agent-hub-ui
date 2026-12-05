@@ -11,6 +11,7 @@ const agent = {
   todos: [{ content: 'write test', status: 'pending' }], outTokens: 10, cost: 0.5, context: 100, toolCount: 3,
   startedAt: 1, lastAt: 2, job: { state: 'running', detail: 'secret detail', intent: 'x', fan: [] },
   subagents: [{ key: 's1/a1', agentId: 'a1', type: 'Explore', description: 'look around', status: 'working', now: { verb: 'Reading', label: 'Read', summary: 'a.js', cat: 'read' } }],
+  waitingFor: 'approve Bash: npm test',
   futureField: 'not listed, never sent',
 };
 
@@ -23,7 +24,7 @@ test('metadata keeps status and numbers but no text from the session', () => {
   assert.equal(a.name, 'app');
   assert.deepEqual(a.now, { verb: 'Running', cat: 'run', since: 1 });
   assert.deepEqual(a.job, { state: 'running' });
-  for (const k of ['cwd', 'title', 'branch', 'lastSay', 'lastPrompt', 'prs', 'todos', 'futureField']) assert.equal(k in a, false, k);
+  for (const k of ['cwd', 'title', 'branch', 'lastSay', 'lastPrompt', 'prs', 'todos', 'waitingFor', 'futureField']) assert.equal(k in a, false, k);
   assert.equal('description' in a.subagents[0], false);
 });
 
@@ -32,6 +33,7 @@ test('activity adds titles, plans and tool summaries but not prompts or replies'
   assert.equal(a.title, 'Fix the login bug');
   assert.equal(a.branch, 'fix/login');
   assert.equal(a.now.summary, 'npm test');
+  assert.equal(a.waitingFor, 'approve Bash: npm test', 'what a waiting session asks for is like a tool summary');
   assert.equal(a.todos.length, 1);
   assert.equal(a.subagents[0].description, 'look around');
   for (const k of ['cwd', 'lastSay', 'lastPrompt', 'futureField']) assert.equal(k in a, false, k);
@@ -116,4 +118,24 @@ test('a hub that lowers a full reporter still drops free-text summaries', () => 
   const now = { verb: 'Calling', label: 'slack · post', summary: 'the launch slips to May', cat: 'mcp', since: 1, freeText: true };
   const agent = { key: 'k', sessionId: 'abcdef123456', project: 'demo', name: 'demo', status: 'working', now, subagents: [] };
   assert.equal(shareAgents(shareAgents([agent], 'full'), 'activity')[0].now.summary, undefined);
+});
+
+test('a waiting text below full: tool approvals and fixed labels only, URLs without their query', async () => {
+  const { waitingFields } = await import('../server/claude.js');
+  const { redactText } = await import('../server/projects.js');
+  assert.equal(redactText('curl https://s3.example.com/f?X-Amz-Signature=abc&sig=xyz'), 'curl https://s3.example.com/f?•••');
+  assert.equal(redactText('git clone https://bob:hunter2@git.example.com/r.git'), 'git clone https://git.example.com/r.git');
+  assert.deepEqual(waitingFields('approve WebFetch: https://api.example.com/v1?key=abc123'), { waitingFor: 'approve WebFetch: https://api.example.com/v1?•••' });
+  assert.deepEqual(waitingFields('input needed'), { waitingFor: 'input needed' });
+  assert.equal(waitingFields('approve Bash: npm test').waitingFreeText, undefined);
+  for (const free of ['approve mcp__notes__save: call mom about the surgery', 'approve WebSearch: symptoms of burnout', 'approve SomethingNew: anything'])
+    assert.equal(waitingFields(free).waitingFreeText, true, free);
+  assert.deepEqual(waitingFields('Which database should I migrate first, prod or staging?'),
+    { waitingFor: 'Which database should I migrate first, prod or staging?', waitingFreeText: true });
+  assert.deepEqual(waitingFields(null), { waitingFor: '' });
+  const free = { ...agent, status: 'waiting', ...waitingFields('Which database should I migrate first?') };
+  assert.equal('waitingFor' in shareAgents([free], 'activity')[0], false);
+  assert.equal(shareAgents([free], 'full')[0].waitingFor, 'Which database should I migrate first?');
+  // A full reporter sends the mark along, so a hub that lowers it still drops the text.
+  assert.equal('waitingFor' in shareAgents(shareAgents([free], 'full'), 'activity')[0], false);
 });

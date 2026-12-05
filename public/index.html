@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Hub</title>
+  <meta name="theme-color" content="#090c11">
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='7' fill='%233ee08f'/%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%233ee08f' stroke-width='2' opacity='.5'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
@@ -21,14 +24,17 @@
     <nav class="tabs" id="tabs">
       <a href="#/" data-view="live">Live</a>
       <a href="#/canvas" data-view="canvas">Canvas</a>
+      <a href="#/timeline" data-view="timeline">Timeline</a>
       <a href="#/history" data-view="history">History</a>
       <a href="#/usage" data-view="usage">Usage</a>
+      <a href="#/machines" data-view="machines" hidden>Machines</a>
       <a href="#/projects" data-view="projects">Projects</a>
     </nav>
     <div class="counters" id="counters"></div>
     <div class="top-actions">
       <span class="reporting" id="reporting" hidden></span>
       <select class="btn machine-pick" id="machine-pick" aria-label="Machine" hidden></select>
+      <button class="btn" id="pal-open" title="Go to an agent, page, machine or project (Ctrl+K)" aria-label="Go to">⌕</button>
       <button class="btn" id="notify" title="Notify me when an agent finishes or needs input">Notifications off</button>
       <span class="conn" id="conn"><i></i><span>offline</span></span>
     </div>
@@ -71,10 +77,13 @@
   <main id="view-projects" hidden></main>
   <main id="view-history" hidden></main>
   <main id="view-usage" hidden></main>
+  <main id="view-timeline" hidden></main>
+  <main id="view-machines" hidden></main>
 
   <script src="app.js"></script>
   <script src="canvas.js"></script>
   <script src="history.js"></script>
+  <script src="pages.js"></script>
   <script src="projects.js"></script>
 </body>
 </html>

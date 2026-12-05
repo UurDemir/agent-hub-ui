@@ -118,6 +118,7 @@ function shortModel(m) {
 const machineOf = (a) => (a.parent ? a.parent : a).machine || '@local';
 const machineName = (a) => (a.parent ? a.parent : a).machine || state.host;
 function nowText(a) {
+  if (a.status === 'waiting' && a.waitingFor) return a.waitingFor;
   const n = a.now || {};
   if (n.cat === 'mcp') return [n.label, n.summary].filter(Boolean).join(' · ');
   return n.summary || (n.label && n.verb !== 'Thinking' ? n.label : '') || '';
@@ -156,11 +157,13 @@ function setAgents(agents) {
   state.byKey = new Map();
   for (const a of agents) {
     state.byKey.set(a.key, a);
+    noteContext(a);
     for (const s of a.subagents) { s.parent = a; s.name = s.type; state.byKey.set(s.key, s); }
   }
   for (const k of [...state.events.keys()]) {
     if (!state.byKey.has(k)) { state.events.delete(k); state.seen.delete(k); }
   }
+  for (const k of [...state.ctxHist.keys()]) if (!state.byKey.has(k)) state.ctxHist.delete(k);
   for (const a of agents) {
     const prev = state.prevStatus.get(a.key);
     if (prev === 'working' && (a.status === 'idle' || a.status === 'waiting')) {
@@ -201,7 +204,8 @@ function renderCounters() {
     <span class="ctr waiting ${waiting ? 'hot' : ''}"><b>${waiting}</b> need you</span>
     <span class="ctr"><b>${count('idle')}</b> idle</span>
     <span class="ctr"><b>${subs}</b> subagents active</span>
-    <span class="ctr"><b>${visibleOthers().length}</b> other tools</span>`;
+    <span class="ctr"><b>${visibleOthers().length}</b> other tools</span>
+    ${typeof BUDGET !== 'undefined' && BUDGET.usd && BUDGET.today != null ? `<a class="ctr budget ${BUDGET.today >= BUDGET.usd ? 'over' : ''}" href="#/usage" title="Today's estimated cost against your daily budget"><b>${esc(fmtUsd(BUDGET.today))}</b> of ${esc(fmtUsd(BUDGET.usd))} today</a>` : ''}`;
   const w = count('working');
   document.title = `${waiting ? '⚠ ' : ''}${w ? `(${w}) ` : ''}Agent Hub`;
 }
@@ -232,6 +236,7 @@ function renderMachines() {
   const ms = state.machines;
   const pick = $('#machine-pick');
   pick.hidden = !ms;
+  $('#tabs a[data-view=machines]').hidden = !ms;
   $('#machines-h').hidden = !ms;
   $('#machines').hidden = !ms;
   $('#others-h').textContent = ms ? 'Other AI tools' : 'Other AI tools on this PC';
@@ -273,6 +278,8 @@ function cardHTML(a) {
     <div class="card-top">
       <span class="dot"></span><span class="status">${STATUS_LABEL[a.status] || a.status}</span>
       ${kindTag(a)}
+      ${state.clashes?.has(a.key) ? `<span class="tag warn" title="${esc(clashTip(state.clashes.get(a.key)))}">same file</span>` : ''}
+      ${isQuiet(a) ? `<span class="tag warn" title="Still working, but nothing new for ${Math.round((Date.now() - a.lastAt) / 60e3)} minutes: hung, waiting on something, or a long command">quiet</span>` : ''}
       <span class="spacer"></span>
       <span title="Last activity">${a.lastAt ? `<span data-since="${a.lastAt}"></span> ago` : ''}</span>
     </div>
@@ -295,7 +302,61 @@ function cardHTML(a) {
   </article>`;
 }
 
+// Same-file warning: two running agents on one machine that edited the same file in the last 30
+// minutes, which is how parallel agents undo each other's work. Paths come from their edit tool calls
+// (shared from the activity level up, so a machine at metadata takes no part).
+const CLASH_MS = 30 * 60e3;
+function editedPaths(a) {
+  const since = Date.now() - CLASH_MS;
+  const evs = [...state.events].filter(([k]) => k === a.key || k.startsWith(`${a.key}/`)).flatMap(([, list]) => list).filter((e) => e.t >= since);
+  return changedFiles(evs).map((f) => f.path);
+}
+function normPath(p, cwd) {
+  let s = String(p).trim();
+  if (!/^([a-zA-Z]:)?[\\/]/.test(s) && cwd) s = `${cwd}/${s}`;
+  const win = /^[a-zA-Z]:/.test(s) || s.includes('\\');
+  s = s.replace(/\\/g, '/').replace(/\/(\.\/)+/g, '/').replace(/\/{2,}/g, '/');
+  return win ? s.toLowerCase() : s;
+}
+function computeClashes() {
+  const owners = new Map(); // "<machine>|<path>" -> [{ a, path }]
+  for (const a of state.allAgents) {
+    if (a.parent || !a.live || a.status === 'offline') continue;
+    for (const p of new Set(editedPaths(a))) {
+      const id = `${machineOf(a)}|${normPath(p, a.cwd)}`;
+      if (!owners.has(id)) owners.set(id, []);
+      owners.get(id).push({ a, path: p });
+    }
+  }
+  const out = new Map(); // agent key -> [{ id, path, with: [names] }]
+  for (const [id, list] of owners) {
+    if (list.length < 2) continue;
+    for (const x of list) {
+      if (!out.has(x.a.key)) out.set(x.a.key, []);
+      out.get(x.a.key).push({ id, path: x.path, with: list.filter((y) => y !== x).map((y) => y.a.name) });
+    }
+  }
+  return out;
+}
+const clashTip = (list) => list.map((c) => `${c.path}, also edited by ${c.with.join(', ')}`).join('\n');
+let clashIds = new Set();
+function checkClashes() {
+  state.clashes = computeClashes();
+  const ids = new Set([...state.clashes.values()].flat().map((c) => c.id));
+  for (const c of [...state.clashes.values()].flat()) {
+    if (!clashIds.has(c.id)) { notify('Two agents are editing the same file', `${c.path}: ${c.with.join(', ')}`); clashIds.add(c.id); }
+  }
+  clashIds = ids;
+}
+
+// Working, but nothing new for 15 minutes (the same rule as --notify-on quiet).
+const QUIET_MS = 15 * 60e3;
+const isQuiet = (a) => a.status === 'working' && Number(a.lastAt) > 0 && Date.now() - a.lastAt >= QUIET_MS;
+// A quiet session sends no updates, so look again now and then.
+setInterval(() => { if (state.agents.some(isQuiet)) renderCards(); }, 30e3);
+
 function renderCards() {
+  checkClashes();
   const live = state.agents.filter((a) => a.live);
   const ended = state.agents.filter((a) => !a.live);
   $('#cards').innerHTML = live.length ? live.map(cardHTML).join('') : '<div class="others"><span class="none">No agent sessions are running right now.</span></div>';
@@ -492,15 +553,18 @@ function detailHeadHTML(a) {
       ${!isSub && (a.remote || isOtherTool(a) || !state.projectsOn) ? kv('Folder', a.cwd || a.project) : ''}
       ${isSub ? '' : kv('Branch', a.branch)}
       ${kv('Model', a.model)}
-      <dt>Context</dt><dd>${fmtK(a.context)} tokens</dd>
       <dt>Output</dt><dd>${fmtK(a.outTokens)} tokens · ${a.toolCount} tool calls</dd>
       ${a.startedAt ? `<dt>Started</dt><dd>${fmtTime(a.startedAt)} · <span data-since="${a.startedAt}"></span> ago</dd>` : ''}
       ${!isSub && a.pid ? kv('Process', `pid ${a.pid}${a.version ? ' · v' + a.version : ''}`) : ''}
       ${!isSub ? kv('Session', a.sessionId) : ''}
     </dl>
     ${(a.parent || a).remote && SHARE_NOTE[(a.parent || a).share] ? `<div class="share-note">${esc(SHARE_NOTE[(a.parent || a).share])}</div>` : ''}
+    ${!a.parent && state.clashes?.has(a.key) ? `<div class="clash-note"><b>Same file as another agent.</b> ${state.clashes.get(a.key).map((c) => `<div><code>${esc(c.path)}</code> · also ${esc(c.with.join(', '))}</div>`).join('')}</div>` : ''}
     ${!isSub && a.prs?.length ? `<div class="chips">${a.prs.map((p) => `<a class="chip-sub" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">PR #${esc(p.number)}</a>`).join('')}</div>` : ''}
   </div>`;
+  // The message box goes between the header and the sections below (renderDetail()).
+  const head = html;
+  html = '';
 
   if (!isSub && a.job && (a.job.detail || a.job.fan?.length)) {
     html += `<div class="d-section"><h4>Background job · ${esc(a.job.state || '')}</h4>
@@ -522,8 +586,107 @@ function detailHeadHTML(a) {
           <span class="m">${s.status === 'working' ? esc(s.now?.verb || '') : STATUS_LABEL[s.status]} · ${s.toolCount} tools</span>
         </div>`).join('')}</div></div>`;
   }
-  html += filesChangedHTML(a.key, state.events.get(a.key) || []);
-  return html;
+  const evs = state.events.get(a.key) || [];
+  if (a.status === 'offline') html += wrapUpHTML(a, evs);
+  html += contextHTML(a, evs);
+  html += toolStatsHTML(evs);
+  html += filesChangedHTML(a.key, evs);
+  return [head, html];
+}
+
+/* ---------------- context, tools, wrap-up ---------------- */
+
+// Context size over time (state.ctxHist, seeded from /api/timeline when an agent is opened and
+// extended from the stream), against the model's window. The window isn't recorded anywhere, so it
+// is 200k unless the model says 1M or the context is already past 200k.
+state.ctxHist = new Map();
+const ctxLimit = (a) => (/\[1m\]|-1m\b/i.test(a.model || '') || a.context > 200e3 ? 1e6 : 200e3);
+function noteContext(a) {
+  if (!Number.isFinite(a.context)) return;
+  const h = state.ctxHist.get(a.key) || [];
+  if (h.at(-1)?.[1] !== a.context) h.push([Date.now(), a.context]);
+  if (h.length > 600) h.splice(0, h.length - 600);
+  state.ctxHist.set(a.key, h);
+}
+async function seedContext(key) {
+  try {
+    const d = await getJson('/api/timeline?hours=24');
+    const row = d.rows.find((r) => r.key === key);
+    if (!row?.ctx?.length) return;
+    const live = state.ctxHist.get(key) || [];
+    state.ctxHist.set(key, [...row.ctx.filter(([t]) => !live.length || t < live[0][0]), ...live]);
+    if (state.selected === key) renderDetail();
+  } catch { /* the gauge works without history */ }
+}
+
+function contextHTML(a, evs) {
+  if (!Number.isFinite(a.context) || !a.context) return '';
+  const limit = ctxLimit(a);
+  const pct = Math.min(100, (a.context / limit) * 100);
+  const level = pct >= 85 ? 'hot' : pct >= 60 ? 'warm' : '';
+  const h = state.ctxHist.get(a.key) || [];
+  let spark = '';
+  if (h.length >= 2) {
+    const t0 = h[0][0];
+    const t1 = Math.max(Date.now(), h.at(-1)[0]);
+    const x = (t) => (((t - t0) / Math.max(1, t1 - t0)) * 300).toFixed(1);
+    const y = (n) => (38 - (Math.min(n, limit) / limit) * 36).toFixed(1);
+    const pts = [...h, [t1, h.at(-1)[1]]].map(([t, n]) => `${x(t)},${y(n)}`).join(' ');
+    const compactions = evs.filter((e) => e.kind === 'note' && e.text === 'Context compacted' && e.t >= t0)
+      .map((e) => `<line x1="${x(e.t)}" x2="${x(e.t)}" y1="0" y2="40" class="ctx-compact"><title>Compacted ${esc(fmtTime(e.t))}</title></line>`).join('');
+    spark = `<svg class="ctx-spark" viewBox="0 0 300 40" preserveAspectRatio="none" aria-label="Context size over time">
+        <line x1="0" x2="300" y1="${y(limit * 0.85)}" y2="${y(limit * 0.85)}" class="ctx-line85"/>${compactions}
+        <polyline points="${pts}" class="ctx-path"/></svg>
+      <div class="ctx-axis"><span>${esc(fmtTime(t0))}</span><span>now</span></div>`;
+  }
+  return `<div class="d-section"><h4>Context · ${fmtK(a.context)} of ~${fmtK(limit)}</h4>
+      <div class="ctx-gauge ${level}" title="${pct.toFixed(0)}% of an assumed ${fmtK(limit)}-token window"><i style="width:${pct.toFixed(1)}%"></i></div>
+      ${spark}
+    </div>`;
+}
+
+// What the tool calls were: the mix by category, failures, the slowest, and a call repeated often
+// (an agent rerunning failing tests, say).
+function toolStatsHTML(evs) {
+  const tools = evs.filter((e) => e.kind === 'tool');
+  if (tools.length < 3) return '';
+  const by = new Map();
+  for (const e of tools) by.set(CATS.includes(e.cat) ? e.cat : 'other', (by.get(CATS.includes(e.cat) ? e.cat : 'other') || 0) + 1);
+  const failed = tools.filter((e) => e.result && !e.result.ok);
+  const slow = tools.filter((e) => e.result?.ms > 0).sort((p, q) => q.result.ms - p.result.ms).slice(0, 3);
+  const counts = new Map();
+  for (const e of tools) if (e.summary) { const k = `${e.label} ${e.summary}`; counts.set(k, (counts.get(k) || 0) + 1); }
+  const repeated = [...counts].filter(([, n]) => n >= 3).sort((p, q) => q[1] - p[1]).slice(0, 2);
+  const cats = [...by].sort((p, q) => q[1] - p[1]);
+  return `<div class="d-section"><h4>Tool calls · ${tools.length}${failed.length ? ` · <span class="err">${failed.length} failed (${Math.round((failed.length / tools.length) * 100)}%)</span>` : ''}</h4>
+      <div class="ts-bar">${cats.map(([c, n]) => `<i style="width:${((n / tools.length) * 100).toFixed(2)}%;background:var(--c-${c})" title="${esc(CAT_NAME[c] || c)}: ${n}"></i>`).join('')}</div>
+      <div class="ts-legend">${cats.map(([c, n]) => `<span><i style="background:var(--c-${c})"></i>${esc(CAT_NAME[c] || c)} ${n}</span>`).join('')}</div>
+      ${slow.length ? `<div class="ts-list"><b>Slowest</b>${slow.map((e) => `<div><span>${esc(e.label)}</span> <span class="m">${esc(e.summary || '')}</span> <em>${fmtMs(e.result.ms)}</em></div>`).join('')}</div>` : ''}
+      ${repeated.length ? `<div class="ts-list"><b>Repeated</b>${repeated.map(([k, n]) => `<div><span class="m">${esc(k)}</span> <em>×${n}</em></div>`).join('')}</div>` : ''}
+    </div>`;
+}
+const CAT_NAME = { read: 'Read / search', edit: 'Edit', run: 'Shell', web: 'Web', agent: 'Subagent', mcp: 'MCP', plan: 'Plan', ask: 'Ask', other: 'Other' };
+
+// A finished session in a few numbers.
+function wrapUpHTML(a, evs) {
+  const tools = evs.filter((e) => e.kind === 'tool');
+  const failedRuns = tools.filter((e) => e.cat === 'run' && e.result && !e.result.ok);
+  const files = changedFiles(evs).length;
+  const prs = evs.filter((e) => e.kind === 'pr' && e.url);
+  const dur = a.startedAt && a.lastAt ? a.lastAt - a.startedAt : 0;
+  const cell = (v, label) => `<div><b>${v}</b><span>${label}</span></div>`;
+  return `<div class="d-section wrap-up"><h4>Wrap-up</h4>
+      <div class="wu-grid">
+        ${dur ? cell(esc(fmtDur(dur)), 'long') : ''}
+        ${typeof a.cost === 'number' ? cell(`≈ ${esc(fmtUsd(a.cost))}`, 'cost') : ''}
+        ${cell(fmtK(a.outTokens), 'output tokens')}
+        ${cell(Number(a.toolCount) || tools.length, 'tool calls')}
+        ${cell(files, files === 1 ? 'file changed' : 'files changed')}
+        ${cell(failedRuns.length, failedRuns.length === 1 ? 'failed command' : 'failed commands')}
+      </div>
+      ${prs.length ? `<div class="chips">${prs.map((p) => `<a class="chip-sub" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.text || 'PR')}</a>`).join('')}</div>` : ''}
+      ${failedRuns.length ? `<div class="ts-list"><b>Failed commands</b>${failedRuns.slice(-3).map((e) => `<div><span class="m">${esc(e.summary || e.label)}</span></div>`).join('')}</div>` : ''}
+    </div>`;
 }
 
 /* ---------------- files changed ---------------- */
@@ -610,12 +773,17 @@ function renderDetail() {
   }
   if (state.detailKey !== a.key) {
     state.detailKey = a.key;
-    host.innerHTML = `<div id="d-top"></div>
+    seedContext(a.key);
+    host.innerHTML = `<button class="btn sheet-close" type="button" data-sheet-close>← Agents</button>
+      <div id="d-top"></div>
       <div id="compose"></div>
+      <div id="d-more"></div>
       <div class="feed-h"><h4 style="margin:0;font:600 11px var(--mono);letter-spacing:.1em;color:var(--dim)">TIMELINE · NEWEST FIRST</h4><span class="ev-time" id="feed-count"></span></div>
       <div class="feed" id="feed"></div>`;
   }
-  $('#d-top').innerHTML = detailHeadHTML(a);
+  const [head, more] = detailHeadHTML(a);
+  $('#d-top').innerHTML = head;
+  $('#d-more').innerHTML = more;
   renderCompose($('#compose'), a);
   renderFeed();
 }
@@ -656,7 +824,52 @@ function renderCompose(host, a) {
           ? esc(state.unlockError)
           : 'Messaging is on, but not in this tab. Open the one-use link Agent Hub printed in its terminal.'}</div>`
         : '';
+  if (mode !== 'none') host.insertAdjacentHTML('beforeend', '<div class="compose-out"></div>');
+  renderOutbox(host);
 }
+
+// Messages sent from this tab, per session (newest last), and what became of each: sending, sent
+// (the session's tool took it), seen (it shows up as a prompt in the session), failed or unknown
+// (a hub got no answer from the machine). Kept in memory only; images only until delivered.
+const outbox = new Map();
+const OUTBOX_KEEP = 4;
+const OUT_LABEL = { sending: 'Sending…', sent: 'Delivered', seen: 'Seen by the session', failed: 'Not delivered', unknown: 'No confirmation' };
+const OUT_TIP = {
+  sent: 'Handed to the session. It is marked seen once it shows up in the session’s timeline.',
+  seen: 'The session took it: it is in its timeline.',
+};
+const msgSig = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const seenPrompts = new WeakSet();
+
+// Marks messages of `key` that `events` show the session took; returns whether any changed.
+function markSeen(key, events) {
+  let changed = false;
+  for (const it of outbox.get(key) || []) {
+    if ((it.state !== 'sent' && it.state !== 'unknown') || !it.text) continue;
+    const want = msgSig(it.text);
+    const e = events.find((x) => x.kind === 'prompt' && !seenPrompts.has(x) && (!x.t || x.t >= it.at - 120e3) && msgSig(x.text).startsWith(want));
+    if (!e) continue;
+    seenPrompts.add(e);
+    Object.assign(it, { state: 'seen', error: '', images: null });
+    changed = true;
+  }
+  return changed;
+}
+
+function renderOutbox(host) {
+  const box = host?.querySelector(':scope > .compose-out');
+  if (!box) return;
+  const list = outbox.get(host.dataset.key) || [];
+  const what = (it) => it.text || `${it.n} image${it.n === 1 ? '' : 's'}`;
+  box.innerHTML = list.map((it) => `<div class="out out-${it.state}" data-out="${esc(it.id)}">
+      <span class="out-dot"></span><span class="out-text" title="${esc(what(it))}">${esc(what(it))}${it.text && it.n ? ` <i>+${it.n} image${it.n === 1 ? '' : 's'}</i>` : ''}</span>
+      <span class="out-state" title="${esc(it.error || OUT_TIP[it.state] || '')}">${esc(OUT_LABEL[it.state])}${it.error ? `: ${esc(it.error)}` : ''}</span>
+      ${it.state === 'failed' ? '<button type="button" class="out-btn" data-out-retry>Retry</button>' : ''}
+      ${it.state === 'unknown' ? '<button type="button" class="out-btn" data-out-retry title="It may have arrived already; this sends it a second time">Send again</button>' : ''}
+      ${it.state !== 'sending' ? '<button type="button" class="out-btn" data-out-drop title="Remove from this list">×</button>' : ''}
+    </div>`).join('');
+}
+function renderOutboxes() { for (const host of document.querySelectorAll('.compose[data-key]')) renderOutbox(host); }
 
 // Images waiting in a message box, as { b64, url }. The server checks them again (attachments.js).
 const MAX_IMAGES = 4;
@@ -690,21 +903,27 @@ async function addImages(form, files) {
   }
 }
 
-async function sendMessage(form) {
+function sendMessage(form) {
   const key = form.closest('[data-key]')?.dataset.key;
   const box = form.querySelector('textarea');
-  const msg = form.querySelector('.compose-msg');
   const text = box.value.trim();
   const images = imagesOf(form);
-  if (!key || (!text && !images.length) || form.classList.contains('busy')) return;
-  form.classList.add('busy');
-  msg.className = 'compose-msg';
-  msg.textContent = 'Sending…';
+  if (!key || (!text && !images.length)) return;
+  const it = { id: Math.random().toString(36).slice(2), text, images: images.map((x) => x.b64), n: images.length, state: 'sending', error: '', at: Date.now() };
+  outbox.set(key, [...(outbox.get(key) || []), it].slice(-OUTBOX_KEEP));
+  box.value = '';
+  setImages(form, []);
+  deliverMessage(key, it);
+}
+
+async function deliverMessage(key, it) {
+  Object.assign(it, { state: 'sending', error: '', at: Date.now() });
+  renderOutboxes();
   try {
     const r = await fetch('/api/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Agent-Hub-Token': state.sendToken },
-      body: JSON.stringify({ key, text, images: images.map((x) => x.b64) }),
+      body: JSON.stringify({ key, text: it.text, images: it.images || [] }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.status === 403 && /locked in this tab/.test(d.error)) { // the token expired
@@ -712,16 +931,16 @@ async function sendMessage(form) {
       state.sendToken = null;
       state.unlockError = d.error;
     }
-    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-    box.value = '';
-    setImages(form, []);
-    // The socket gives no delivery receipt; the transcript does, as a YOU · HUB timeline entry.
-    msg.textContent = 'Sent. It appears in the timeline once the session takes it.';
+    if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
+    // Claude Code's socket gives no receipt; the session's transcript does (markSeen).
+    Object.assign(it, { state: 'sent', images: null });
+    markSeen(key, state.events.get(key) || []);
   } catch (e) {
-    msg.classList.add('err');
-    msg.textContent = e.message;
+    // A hub that got no answer from the machine can't tell whether the session took it.
+    Object.assign(it, { state: e.status === 504 && /may have been delivered/.test(e.message) ? 'unknown' : 'failed', error: e.message });
   }
-  form.classList.remove('busy');
+  if (!state.sendToken) { renderDetail(); if (typeof renderCanvas === 'function') renderCanvas(); }
+  renderOutboxes();
 }
 
 function renderFeed() {
@@ -754,16 +973,84 @@ function select(key) {
   updateTimers();
 }
 
+// On a phone the detail panel is a full-screen sheet over the agent list. It opens when an agent is
+// tapped and gets a history entry, so the phone's Back button closes it.
+const phone = matchMedia('(max-width: 700px)');
+function openSheet() {
+  if (!phone.matches || document.body.classList.contains('sheet')) return;
+  document.body.classList.add('sheet');
+  history.pushState({ sheet: true }, '');
+}
+function closeSheet() {
+  if (!document.body.classList.contains('sheet')) return;
+  if (history.state?.sheet) history.back(); // popstate removes the class
+  else document.body.classList.remove('sheet');
+}
+window.addEventListener('popstate', () => document.body.classList.remove('sheet'));
+phone.addEventListener('change', () => { if (!phone.matches) document.body.classList.remove('sheet'); });
+
 function notify(title, body) {
-  if (!state.notify || !document.hidden) return;
+  // With web push the hub sends them itself, also when no tab is open.
+  if (!state.notify || !document.hidden || push.sub) return;
   try { new Notification(title, { body: body.slice(0, 200), tag: title }); } catch { /* unsupported */ }
 }
 
 function renderNotifyBtn() {
   const b = $('#notify');
   b.classList.toggle('on', state.notify);
-  b.textContent = state.notify ? 'Notifications on' : 'Notifications off';
+  b.textContent = state.notify ? (push.sub ? 'Push on' : 'Notifications on') : 'Notifications off';
+  b.title = push.sub ? 'This browser gets a notification when an agent finishes or needs input, even with no tab open'
+    : push.key ? 'Get a notification when an agent finishes or needs input, even with no tab open'
+    : 'Notify me when an agent finishes or needs input (while a tab is open)';
 }
+
+// Web push (--web-push on the server): the Notifications button also subscribes this browser to the
+// hub's own notifications, which arrive with no tab open. iOS only allows it once the dashboard is
+// added to the home screen. Needs https, or this PC.
+const push = { key: null, reg: null, sub: null };
+const b64uOf = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const bytesOf = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const postPush = (what, body) => fetch(`/api/push/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function setupPush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !window.isSecureContext) return;
+  try {
+    const r = await fetch('/api/push');
+    if (!r.ok) return;
+    const { key } = await r.json();
+    push.reg = await navigator.serviceWorker.register('sw.js');
+    push.key = key;
+    let sub = await push.reg.pushManager.getSubscription();
+    // The server made new keys (restarted without --data-dir): the old subscription is useless.
+    if (sub && b64uOf(sub.options.applicationServerKey) !== key) { await sub.unsubscribe().catch(() => {}); sub = null; }
+    if (sub) { push.sub = sub; await postPush('subscribe', { subscription: sub.toJSON() }); }
+    else if (state.notify) await subscribePush();
+  } catch (e) { console.warn('[push]', e.message); }
+  renderNotifyBtn();
+}
+
+async function subscribePush() {
+  try {
+    const sub = await push.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesOf(push.key) });
+    const r = await postPush('subscribe', { subscription: sub.toJSON() });
+    if (!r.ok) { await sub.unsubscribe().catch(() => {}); throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`); }
+    push.sub = sub;
+  } catch (e) { console.warn('[push]', e.message); push.sub = null; }
+}
+
+async function unsubscribePush() {
+  const sub = push.sub;
+  push.sub = null;
+  if (!sub) return;
+  await postPush('unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+  await sub.unsubscribe().catch(() => {});
+}
+
+// A tapped notification opens its agent in this tab (sw.js).
+navigator.serviceWorker?.addEventListener('message', (ev) => {
+  const hash = ev.data?.open;
+  if (typeof hash === 'string' && /^#\/(live\/[^#]*)?$/.test(hash)) location.hash = hash;
+});
 
 function renderAll() {
   renderCounters();
@@ -805,6 +1092,7 @@ function connect() {
     const { key, events } = JSON.parse(m.data);
     addEvents(key, events);
     if (key === state.selected) renderFeed();
+    if (outbox.has(key) && markSeen(key, events)) renderOutboxes();
     pulse(key);
     canvasActivity(key);
   });
@@ -835,7 +1123,8 @@ document.addEventListener('click', (ev) => {
   const sel = ev.target.closest('[data-select]');
   if (sel) return select(sel.dataset.select);
   const card = ev.target.closest('.card, .lane');
-  if (card) return select(card.dataset.key);
+  if (card) { select(card.dataset.key); return openSheet(); }
+  if (ev.target.closest('[data-sheet-close]')) return closeSheet();
   const files = ev.target.closest('[data-files]');
   if (files) {
     const fid = files.dataset.files;
@@ -863,6 +1152,15 @@ document.addEventListener('submit', (ev) => {
   if (!ev.target.matches('.compose-form')) return;
   ev.preventDefault();
   sendMessage(ev.target);
+});
+document.addEventListener('click', (ev) => {
+  const out = ev.target.closest('[data-out]');
+  const key = out?.closest('[data-key]')?.dataset.key;
+  if (!key) return;
+  const list = outbox.get(key) || [];
+  const it = list.find((x) => x.id === out.dataset.out);
+  if (it && ev.target.closest('[data-out-retry]')) deliverMessage(key, it);
+  if (it && ev.target.closest('[data-out-drop]')) { outbox.set(key, list.filter((x) => x !== it)); renderOutboxes(); }
 });
 document.addEventListener('click', (ev) => {
   const form = ev.target.closest('.compose-form');
@@ -897,15 +1195,95 @@ document.addEventListener('keydown', (ev) => {
   sendMessage(ev.target.form);
 });
 
+/* ---------------- command palette (Ctrl+K) ---------------- */
+
+// Jump to any page, agent, machine or project by typing part of its name.
+const PAL = { items: [], shown: [], i: 0, projects: null };
+function paletteItems() {
+  const pages = [['Live', '#/'], ['Canvas', '#/canvas'], ['Timeline', '#/timeline'], ['History', '#/history'], ['Usage', '#/usage'],
+    ...(state.machines ? [['Machines', '#/machines']] : []), ...(state.projectsOn ? [['Projects', '#/projects']] : [])];
+  return [
+    ...state.allAgents.map((a) => ({ kind: 'agent', title: a.name, sub: [STATUS_LABEL[a.status], state.machines ? machineName(a) : '', a.project].filter(Boolean).join(' · '), go: `#/live/${encodeURIComponent(a.key)}`, status: a.status })),
+    ...pages.map(([title, go]) => ({ kind: 'page', title, sub: 'page', go })),
+    ...(state.machines || []).map((m) => ({ kind: 'machine', title: m.name, sub: `machine${m.online ? '' : ' · offline'}`, go: '#/machines' })),
+    ...(PAL.projects || []).map((p) => ({ kind: 'project', title: p.name, sub: p.path, go: `#/projects/${encodeURIComponent(p.id)}` })),
+  ];
+}
+// Every typed character in order, earlier and closer matches first.
+function paletteScore(text, q) {
+  const s = text.toLowerCase();
+  const at = s.indexOf(q);
+  if (at >= 0) return 1000 - at;
+  let i = 0, gaps = 0, last = -1;
+  for (const ch of q) {
+    const j = s.indexOf(ch, last + 1);
+    if (j < 0) return -1;
+    gaps += j - last - 1;
+    last = j;
+    i++;
+  }
+  return 500 - gaps;
+}
+function renderPalette() {
+  const q = $('#pal-q').value.trim().toLowerCase();
+  PAL.shown = (q ? PAL.items.map((x) => ({ x, s: Math.max(paletteScore(x.title, q), paletteScore(x.sub, q) - 300) })).filter((r) => r.s >= 0).sort((p, r) => r.s - p.s).map((r) => r.x) : PAL.items).slice(0, 12);
+  PAL.i = Math.min(PAL.i, Math.max(0, PAL.shown.length - 1));
+  $('#pal-list').innerHTML = PAL.shown.length ? PAL.shown.map((x, i) => `<a href="${esc(x.go)}" class="pal-item ${i === PAL.i ? 'on' : ''} ${x.status ? `s-${esc(x.status)}` : ''}" data-pal="${i}">
+      ${x.kind === 'agent' ? '<span class="dot"></span>' : `<span class="pal-kind">${esc(x.kind)}</span>`}<b>${esc(x.title)}</b><span class="pal-sub">${esc(x.sub)}</span></a>`).join('')
+    : '<div class="pal-none">Nothing matches.</div>';
+}
+function openPalette() {
+  let el = $('#palette');
+  if (!el) {
+    document.body.insertAdjacentHTML('beforeend', `<div id="palette" hidden><div class="pal-box" role="dialog" aria-label="Go to">
+        <input id="pal-q" placeholder="Go to an agent, page, machine or project…" autocomplete="off" spellcheck="false">
+        <div id="pal-list"></div><div class="pal-hint">↑↓ to pick · Enter to open · Esc to close</div></div></div>`);
+    el = $('#palette');
+    el.addEventListener('click', (ev) => { if (ev.target === el || ev.target.closest('.pal-item')) closePalette(); });
+    $('#pal-q').addEventListener('input', () => { PAL.i = 0; renderPalette(); });
+  }
+  if (state.projectsOn && !PAL.projects) {
+    getJson('/api/projects').then((d) => { PAL.projects = d.projects || []; if (!el.hidden) { PAL.items = paletteItems(); renderPalette(); } }).catch(() => { PAL.projects = []; });
+  }
+  PAL.items = paletteItems();
+  PAL.i = 0;
+  $('#pal-q').value = '';
+  el.hidden = false;
+  renderPalette();
+  $('#pal-q').focus();
+}
+function closePalette() { const el = $('#palette'); if (el) el.hidden = true; }
+document.addEventListener('keydown', (ev) => {
+  const open = $('#palette') && !$('#palette').hidden;
+  if ((ev.key === 'k' || ev.key === 'K') && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); if (open) closePalette(); else openPalette(); return; }
+  if (!open) {
+    if (ev.key === '/' && !ev.target.closest?.('input, textarea, select, [contenteditable]')) { ev.preventDefault(); openPalette(); }
+    return;
+  }
+  if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); }
+  else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    PAL.i = (PAL.i + (ev.key === 'ArrowDown' ? 1 : -1) + PAL.shown.length) % Math.max(1, PAL.shown.length);
+    renderPalette();
+  } else if (ev.key === 'Enter' && PAL.shown[PAL.i]) {
+    ev.preventDefault();
+    location.hash = PAL.shown[PAL.i].go;
+    closePalette();
+  }
+});
+
+$('#pal-open').onclick = openPalette;
 $('#machine-pick').addEventListener('change', (ev) => pickMachine(ev.target.value));
 $('#lanes').addEventListener('mousemove', laneTip);
 $('#lanes').addEventListener('mouseleave', () => { $('#tip').hidden = true; });
 
 $('#notify').onclick = async () => {
   if (!('Notification' in window)) return;
-  if (!state.notify && Notification.permission !== 'granted') await Notification.requestPermission();
-  state.notify = !state.notify && Notification.permission === 'granted';
+  const on = !state.notify;
+  if (on && Notification.permission !== 'granted') await Notification.requestPermission();
+  state.notify = on && Notification.permission === 'granted';
   store.set('notify', state.notify ? '1' : '0');
+  if (push.reg) await (state.notify ? subscribePush() : unsubscribePush());
   renderNotifyBtn();
 };
 
@@ -918,6 +1296,7 @@ $('#show-ended').onclick = () => {
 };
 
 renderNotifyBtn();
+setupPush();
 renderAxis();
 setInterval(() => updateTimers(), 1000);
 setInterval(() => requestAnimationFrame(drawLanes), 200);

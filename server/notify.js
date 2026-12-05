@@ -14,7 +14,9 @@
 import { shareAgents, levelOf } from './share.js';
 
 const KINDS = ['ntfy', 'gotify', 'discord', 'slack', 'telegram', 'webhook'];
-export const NOTIFY_EVENTS = ['waiting', 'done', 'machine'];
+export const NOTIFY_EVENTS = ['waiting', 'done', 'machine', 'quiet'];
+// "quiet": still working, but nothing new for this long (hung, looping on a prompt, or a very long command).
+export const QUIET_MS = 15 * 60e3;
 const PER_KEY_MS = 10e3;    // at most one notification per agent this often
 const MAX_PER_MIN = 30;     // and this many in total per minute
 const TIMEOUT_MS = 10e3;
@@ -62,7 +64,7 @@ export function request(target, n) {
   switch (target.kind) {
     case 'ntfy':
       return { method: 'POST', body: n.body || n.title, headers: {
-        ...target.headers, Title: n.title.replace(/[^\x20-\x7e]/g, '?'), Tags: n.event === 'waiting' ? 'bell' : n.event === 'done' ? 'white_check_mark' : 'electric_plug',
+        ...target.headers, Title: n.title.replace(/[^\x20-\x7e]/g, '?'), Tags: n.event === 'waiting' ? 'bell' : n.event === 'done' ? 'white_check_mark' : n.event === 'quiet' ? 'hourglass' : 'electric_plug',
         Priority: n.event === 'waiting' ? '4' : '3',
       } };
     case 'gotify': return json({ title: n.title, message: n.body || n.title, priority: n.event === 'waiting' ? 7 : 4 });
@@ -76,11 +78,13 @@ export function request(target, n) {
 
 export class Notifier {
   // send(target, init): the HTTP call, replaceable in tests.
-  constructor({ targets, share = 'metadata', on = ['waiting', 'done'], minSeconds = 30, host = '', send, allowHttp = false } = {}) {
+  // sinks: more receivers of each notification (n) => void, such as web push (webpush.js).
+  constructor({ targets, share = 'metadata', on = ['waiting', 'done'], minSeconds = 30, host = '', send, allowHttp = false, sinks = [] } = {}) {
     if (!levelOf(share)) throw new Error(`--notify-share must be metadata, activity or full (got "${share}")`);
     const bad = on.filter((e) => !NOTIFY_EVENTS.includes(e));
     if (bad.length) throw new Error(`--notify-on: unknown event ${bad.join(', ')} (use ${NOTIFY_EVENTS.join(', ')})`);
     this.targets = targets.map((t) => parseTarget(t, { allowHttp }));
+    this.sinks = sinks;
     this.share = share;
     this.on = new Set(on);
     this.minMs = Math.max(0, minSeconds) * 1000;
@@ -92,6 +96,7 @@ export class Notifier {
     this.lastByKey = new Map();
     this.sent = [];         // timestamps in the last minute
     this.failedAt = new Map();
+    this.quietAt = new Map(); // key -> the lastAt already reported as quiet
   }
 
   // Called with each agents snapshot; the first one only sets the baseline.
@@ -105,6 +110,10 @@ export class Notifier {
       const was = this.prev?.get(a.key);
       const workingSince = a.status === 'working' ? (was?.status === 'working' ? was.workingSince : now) : 0;
       next.set(a.key, { status: a.status, workingSince });
+      if (a.status === 'working' && this.on.has('quiet') && Number(a.lastAt) && now - a.lastAt >= QUIET_MS && this.quietAt.get(a.key) !== a.lastAt) {
+        this.quietAt.set(a.key, a.lastAt);
+        out.push(this.message('quiet', a, machineOf.get(a.key), now));
+      }
       if (!this.prev || !was || was.status === a.status) continue;
       if (a.status === 'waiting' && this.on.has('waiting')) out.push(this.message('waiting', a, machineOf.get(a.key), now));
       else if (a.status === 'idle' && was.status === 'working' && this.on.has('done') && now - was.workingSince >= this.minMs) {
@@ -112,6 +121,7 @@ export class Notifier {
       }
     }
     this.prev = next;
+    for (const k of this.quietAt.keys()) if (!next.has(k)) this.quietAt.delete(k);
     if (machines) {
       const online = new Map(machines.filter((m) => !m.local).map((m) => [m.id, m.online]));
       if (this.machines && this.on.has('machine')) {
@@ -130,9 +140,9 @@ export class Notifier {
   message(event, a, machine, now) {
     const tool = TOOL_NAMES[a.kind] || 'Claude Code';
     const where = [machine, a.project].filter(Boolean).join(' · ');
-    const title = event === 'waiting' ? `${a.name} needs you` : `${a.name} finished`;
+    const title = event === 'waiting' ? `${a.name} needs you` : event === 'quiet' ? `${a.name} has been quiet for ${Math.round((now - a.lastAt) / 60e3)} min` : `${a.name} finished`;
     // The summary is only present at the levels that allow it (share.js already applied).
-    const detail = this.share === 'full' ? a.lastSay?.text : a.now?.summary;
+    const detail = event === 'waiting' && a.waitingFor ? a.waitingFor : this.share === 'full' ? a.lastSay?.text : a.now?.summary;
     return {
       event, key: a.key, title: title.slice(0, 120), t: now,
       body: [`${tool}${where ? ` · ${where}` : ''}`, detail].filter(Boolean).join('\n').slice(0, 600),
@@ -147,6 +157,7 @@ export class Notifier {
     this.lastByKey.set(n.key, now);
     if (this.lastByKey.size > 2000) this.lastByKey.clear();
     this.sent.push(now);
+    for (const sink of this.sinks) Promise.resolve().then(() => sink(n)).catch((e) => console.error(`[notify] ${e.message}`));
     for (const t of this.targets) {
       Promise.resolve()
         .then(() => this.send(t, request(t, n)))

@@ -416,6 +416,8 @@ function currentRoute() {
   if (parts[0] === 'canvas') return { view: 'canvas', project: parts[1] || null };
   if (parts[0] === 'history') return { view: 'history', key: parts.slice(1).join('/') || null };
   if (parts[0] === 'usage') return { view: 'usage' };
+  if (parts[0] === 'timeline') return { view: 'timeline' };
+  if (parts[0] === 'machines') return { view: 'machines' };
   return { view: 'live', key: parts[0] === 'live' ? parts.slice(1).join('/') : null };
 }
 
@@ -426,9 +428,20 @@ function route() {
   $('#view-canvas').hidden = r.view !== 'canvas';
   $('#view-history').hidden = r.view !== 'history';
   $('#view-usage').hidden = r.view !== 'usage';
+  $('#view-timeline').hidden = r.view !== 'timeline';
+  $('#view-machines').hidden = r.view !== 'machines';
   for (const a of document.querySelectorAll('#tabs a')) a.classList.toggle('on', a.dataset.view === r.view);
+  // On a phone, a picked history session is a full-screen sheet; its route makes Back close it.
+  document.body.classList.toggle('hs-sheet', r.view === 'history' && !!r.key);
+  if (r.view !== 'live') document.body.classList.remove('sheet');
   if (r.view === 'history') {
     showHistory(r.key);
+  } else if (r.view === 'timeline') {
+    window.scrollTo(0, 0);
+    showTimeline();
+  } else if (r.view === 'machines') {
+    window.scrollTo(0, 0);
+    showMachinesPage();
   } else if (r.view === 'usage') {
     window.scrollTo(0, 0);
     showUsage();

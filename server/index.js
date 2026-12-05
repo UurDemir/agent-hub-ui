@@ -17,7 +17,9 @@ import { OPENCODE_STATE, OpenCodeCollector } from './opencode.js';
 import { Sources } from './sources.js';
 import { metrics } from './metrics.js';
 import { Notifier } from './notify.js';
-import { LocalHistory } from './history.js';
+import { WebPush } from './webpush.js';
+import { StatusLog } from './timeline.js';
+import { LocalHistory, dayOf } from './history.js';
 import { MAX_MESSAGE_BODY, cleanMessage, sweepImages } from './attachments.js';
 import { Inbox, Outbox } from './relay.js';
 import { CliCheck } from './cli.js';
@@ -33,7 +35,7 @@ const PORT = env.PORT === '0' ? 0 : Number(env.PORT) || 4317;
 const HOST = env.HOST || '127.0.0.1';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const isLoopback = (h) => h === 'localhost' || /^127(\.\d{1,3}){3}$/.test(h) || /^(::1|::ffff:127\.[\d.]+)$/i.test(h);
 // Blocks DNS rebinding: a web page whose domain resolves to 127.0.0.1 could otherwise read the API.
 // Enforced for any loopback bind; binding elsewhere (HOST=0.0.0.0) needs --viewer-password instead.
@@ -191,15 +193,21 @@ const notifyTargets = [
   ...(env.AGENT_HUB_NOTIFY || '').split(/[\s,]+/),
   ...(env.AGENT_HUB_NOTIFY_FILE ? readSecret(env.AGENT_HUB_NOTIFY_FILE).split(/\r?\n/) : []),
 ].map((t) => t.trim()).filter((t) => t && !t.startsWith('#'));
+// --web-push: the same notifications, to the browsers that turn them on (see webpush.js).
+const webPush = env.AGENT_HUB_WEB_PUSH === '1'
+  ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null, password: VIEWER_PASSWORD || '' })
+  : null;
 let notifier = null;
-if (notifyTargets.length) {
+if (notifyTargets.length || webPush) {
   try {
     notifier = new Notifier({
       targets: notifyTargets, share: env.AGENT_HUB_NOTIFY_SHARE || 'metadata', host: os.hostname(), allowHttp: env.AGENT_HUB_ALLOW_HTTP === '1',
+      sinks: webPush ? [(n) => webPush.notify(n)] : [],
       on: (env.AGENT_HUB_NOTIFY_ON || 'waiting,done').split(',').map((x) => x.trim()).filter(Boolean),
       minSeconds: env.AGENT_HUB_NOTIFY_MIN_SECONDS ? Number(env.AGENT_HUB_NOTIFY_MIN_SECONDS) : 30,
     });
-    console.log(`Notifications on: ${notifier.targets.map((t) => t.label).join(', ')} (sharing: ${notifier.share})`);
+    const to = [...notifier.targets.map((t) => t.label), ...(webPush ? [`web push (${webPush.file ? 'kept in --data-dir' : 'until restart; add --data-dir to keep it'})`] : [])];
+    console.log(`Notifications on: ${to.join(', ')} (sharing: ${notifier.share})`);
   } catch (e) { die(e.message); }
 }
 
@@ -215,9 +223,11 @@ const broadcast = (type, json) => { for (const res of clients) res.write(frame(t
 let lastAgents = '';
 let lastMachines = '';
 let agentsTimer = null;
+const statusLog = new StatusLog();
 function pushAgents() {
   agentsTimer = null;
   const list = agents();
+  statusLog.record(list);
   const json = JSON.stringify(list);
   if (json !== lastAgents) { lastAgents = json; broadcast('agents', json); }
   notifier?.check(list, machines());
@@ -301,24 +311,35 @@ async function historyApi(req, res) {
   if (u.pathname === '/api/usage') {
     const days = Math.min(120, Math.max(1, Number(u.searchParams.get('days')) || 30));
     const since = Date.now() - days * 86400e3;
-    let machinesUsage = null;
+    let machinesUsage = null, machinesByDay = null, machinesByKind = null;
     if (hub) {
-      const rows = new Map();
+      // Per machine, per day (of each session's last activity) and per tool, from what they reported.
+      const rows = new Map(), byDay = new Map(), byKind = new Map();
+      const bump = (map, k, init, out, cost, priced) => {
+        const r = map.get(k) || { ...init, sessions: 0, out: 0, cost: 0, priced: false };
+        r.sessions++;
+        r.out += out;
+        r.cost += cost;
+        if (priced) r.priced = true;
+        map.set(k, r);
+      };
       const add = (machine, a, t) => {
         if (!(t >= since)) return;
-        const r = rows.get(machine) || { machine, sessions: 0, out: 0, cost: 0, priced: false };
-        r.sessions++;
-        r.out += (Number(a.outTokens) || 0) + (a.subagents || []).reduce((n, s) => n + (Number(s.outTokens) || 0), 0);
-        const c = (typeof a.cost === 'number' ? a.cost : 0) + (a.subagents || []).reduce((n, s) => n + (typeof s.cost === 'number' ? s.cost : 0), 0);
-        if (typeof a.cost === 'number') r.priced = true;
-        r.cost += c;
-        rows.set(machine, r);
+        const out = (Number(a.outTokens) || 0) + (a.subagents || []).reduce((n, s) => n + (Number(s.outTokens) || 0), 0);
+        const cost = (typeof a.cost === 'number' ? a.cost : 0) + (a.subagents || []).reduce((n, s) => n + (typeof s.cost === 'number' ? s.cost : 0), 0);
+        const priced = typeof a.cost === 'number';
+        bump(rows, machine, { machine }, out, cost, priced);
+        bump(byDay, dayOf(t), { day: dayOf(t) }, out, cost, priced);
+        const kind = ['codex', 'openclaw', 'gemini', 'copilot', 'opencode'].includes(a.kind) ? a.kind : 'claude';
+        bump(byKind, kind, { kind }, out, cost, priced);
       };
       for (const a of hub.snapshot()) add(a.machine, a, a.lastAt);
       for (const h of hub.history({ limit: 100000 })) add(h.machine, h.agent, h.endedAt);
       machinesUsage = [...rows.values()].sort((a, b) => b.out - a.out);
+      machinesByDay = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+      machinesByKind = [...byKind.values()].sort((a, b) => b.out - a.out);
     }
-    return json(res, 200, { local: mine ? await history.usageReport(days) : null, machines: machinesUsage });
+    return json(res, 200, { local: mine ? await history.usageReport(days) : null, machines: machinesUsage, machinesByDay, machinesByKind });
   }
   const rest = decode(u.pathname.slice('/api/history'.length).replace(/^\/+/, ''));
   if (rest == null) return json(res, 400, { error: 'Bad request' });
@@ -349,6 +370,24 @@ function refuseSend(req, res) {
   else if (!String(req.headers['content-type']).startsWith('application/json')) why = [415, 'Expected JSON'];
   if (why) json(res, why[0], { error: why[1] });
   return !!why;
+}
+
+// --web-push: the key a browser subscribes with, and its (un)subscription. Anyone who can see the
+// dashboard may get its notifications; a POST must come from a page of this same host.
+async function pushApi(req, res) {
+  if (!webPush) return json(res, 404, { error: 'Web push is off. Start Agent Hub with --web-push.' });
+  if (req.url === '/api/push' && req.method === 'GET') return json(res, 200, { key: webPush.publicKey });
+  let origin;
+  try { origin = new URL(req.headers.origin); } catch { /* checked below */ }
+  if (req.method !== 'POST' || !origin || origin.host !== req.headers.host || !/^https?:$/.test(origin.protocol)) return json(res, 403, { error: 'Bad request' });
+  let body;
+  try { body = JSON.parse(await readBody(req, 8192)); } catch { return json(res, 400, { error: 'Bad request' }); }
+  if (req.url === '/api/push/subscribe') {
+    const no = webPush.subscribe(body?.subscription);
+    return no ? json(res, 400, { error: no }) : json(res, 200, { ok: true });
+  }
+  if (req.url === '/api/push/unsubscribe') { webPush.unsubscribe(String(body?.endpoint || '')); return json(res, 200, { ok: true }); }
+  return json(res, 404, { error: 'Not found' });
 }
 
 // Wrong send passwords: after 5 in 5 minutes, nobody can try for 5 minutes.
@@ -438,6 +477,9 @@ function handle(req, res) {
     return (req.url === '/api/send' ? send : unlock)(req, res)
       .catch((e) => { if (!res.headersSent) json(res, 400, { error: e.message }); });
   }
+  if (req.url === '/api/push' || req.url.startsWith('/api/push/')) {
+    return pushApi(req, res).catch((e) => { if (!res.headersSent) json(res, e.status || 400, { error: e.message }); });
+  }
   if (req.url.startsWith('/api/projects')) {
     if (remoteViewer(req)) return json(res, 404, { error: 'The Projects page is only available on this PC itself.' });
     return projects(req, res);
@@ -449,6 +491,10 @@ function handle(req, res) {
     if (!METRICS) return json(res, 404, { error: 'Metrics are off. Start Agent Hub with --metrics.' });
     res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-cache' });
     return res.end(metrics({ agents: agents(), machines: machines(), others: others(), host: os.hostname() }));
+  }
+  if (req.url === '/api/timeline' || req.url.startsWith('/api/timeline?')) {
+    const levelNow = (name) => hub?.machines.get(name)?.share || null;
+    return json(res, 200, statusLog.spans(new URL(req.url, 'http://x').searchParams.get('hours'), Date.now(), levelNow));
   }
   if (req.url === '/api/agents') {
     res.writeHead(200, { 'Content-Type': 'application/json' });

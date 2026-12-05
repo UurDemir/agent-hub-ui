@@ -177,6 +177,14 @@ export class LocalHistory {
       return x;
     };
     const sinceDay = dayOf(since);
+    // Replies per hour of the week (0 = Monday 00:00, local time): when the agents work.
+    const byHour = new Array(168).fill(0);
+    for (const { u } of per) {
+      for (const [k, n] of u.heat || []) {
+        const [d, h] = k.split('\n');
+        if (d >= sinceDay) byHour[Number(h)] += n;
+      }
+    }
     for (const { f, u } of per) {
       const proj = projectOf(this.info(f).cwd, f.folder);
       for (const [k, b] of u.buckets) {
@@ -194,6 +202,7 @@ export class LocalHistory {
       byDay: rows(day).sort((a, b) => a.day.localeCompare(b.day)),
       byProject: rows(project).sort((a, b) => b.out - a.out),
       byModel: rows(model).sort((a, b) => b.out - a.out),
+      byHour,
     };
   }
 
@@ -214,23 +223,29 @@ export class LocalHistory {
       const prev = msgs.get(m.id);
       const t = Date.parse(j.timestamp) || f.mtime;
       msgs.set(m.id, {
-        day: prev?.day || dayOf(t), model: m.model && !m.model.startsWith('<') ? m.model : prev?.model || '',
+        day: prev?.day || dayOf(t), how: prev?.how ?? hourOfWeek(t), model: m.model && !m.model.startsWith('<') ? m.model : prev?.model || '',
         in: Math.max(prev?.in || 0, u.input_tokens || 0), out: Math.max(prev?.out || 0, u.output_tokens || 0),
         cw: Math.max(prev?.cw || 0, u.cache_creation_input_tokens || 0), cr: Math.max(prev?.cr || 0, u.cache_read_input_tokens || 0),
       });
     });
     const buckets = new Map();
+    const heat = new Map(); // "<day>\n<hour of week>" -> replies
     for (const x of msgs.values()) {
+      const hk = `${x.day}\n${x.how}`;
+      heat.set(hk, (heat.get(hk) || 0) + 1);
       const k = `${x.day}\n${x.model}`;
       const b = buckets.get(k) || { in: 0, out: 0, cw: 0, cr: 0 };
       b.in += x.in; b.out += x.out; b.cw += x.cw; b.cr += x.cr;
       buckets.set(k, b);
     }
-    const value = { buckets, costState };
+    const value = { buckets, heat, costState };
     this.usage.set(f.file, { stamp, value });
     return value;
   }
 }
+
+// Local hour of the week, 0 (Monday 00:00) to 167.
+export const hourOfWeek = (t) => { const d = new Date(t); return ((d.getDay() + 6) % 7) * 24 + d.getHours(); };
 
 // Local calendar day, YYYY-MM-DD.
 export function dayOf(t) {
