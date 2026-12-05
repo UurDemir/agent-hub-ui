@@ -562,6 +562,9 @@ function detailHeadHTML(a) {
     ${!a.parent && state.clashes?.has(a.key) ? `<div class="clash-note"><b>Same file as another agent.</b> ${state.clashes.get(a.key).map((c) => `<div><code>${esc(c.path)}</code> · also ${esc(c.with.join(', '))}</div>`).join('')}</div>` : ''}
     ${!isSub && a.prs?.length ? `<div class="chips">${a.prs.map((p) => `<a class="chip-sub" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">PR #${esc(p.number)}</a>`).join('')}</div>` : ''}
   </div>`;
+  // The message box goes between the header and the sections below (renderDetail()).
+  const head = html;
+  html = '';
 
   if (!isSub && a.job && (a.job.detail || a.job.fan?.length)) {
     html += `<div class="d-section"><h4>Background job · ${esc(a.job.state || '')}</h4>
@@ -588,7 +591,7 @@ function detailHeadHTML(a) {
   html += contextHTML(a, evs);
   html += toolStatsHTML(evs);
   html += filesChangedHTML(a.key, evs);
-  return html;
+  return [head, html];
 }
 
 /* ---------------- context, tools, wrap-up ---------------- */
@@ -774,10 +777,13 @@ function renderDetail() {
     host.innerHTML = `<button class="btn sheet-close" type="button" data-sheet-close>← Agents</button>
       <div id="d-top"></div>
       <div id="compose"></div>
+      <div id="d-more"></div>
       <div class="feed-h"><h4 style="margin:0;font:600 11px var(--mono);letter-spacing:.1em;color:var(--dim)">TIMELINE · NEWEST FIRST</h4><span class="ev-time" id="feed-count"></span></div>
       <div class="feed" id="feed"></div>`;
   }
-  $('#d-top').innerHTML = detailHeadHTML(a);
+  const [head, more] = detailHeadHTML(a);
+  $('#d-top').innerHTML = head;
+  $('#d-more').innerHTML = more;
   renderCompose($('#compose'), a);
   renderFeed();
 }
