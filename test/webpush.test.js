@@ -97,10 +97,10 @@ test('notifications reach every subscriber, readable only by it; gone subscripti
 
 test('subscriptions end with the viewer password they were made under, and a full list refuses new ones', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-push-'));
-  const wp = new WebPush({ dataDir: dir, epoch: 'pw1' });
+  const wp = new WebPush({ dataDir: dir, password: 'pw1' });
   assert.equal(wp.subscribe(sub('https://fcm.googleapis.com/fcm/send/1')), null);
-  assert.equal(new WebPush({ dataDir: dir, epoch: 'pw1' }).subs.length, 1);
-  const changed = new WebPush({ dataDir: dir, epoch: 'pw2' });
+  assert.equal(new WebPush({ dataDir: dir, password: 'pw1' }).subs.length, 1);
+  const changed = new WebPush({ dataDir: dir, password: 'pw2' });
   assert.equal(changed.subs.length, 0, 'a new viewer password drops the old subscriptions');
   assert.equal(changed.publicKey, wp.publicKey);
 

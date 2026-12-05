@@ -194,7 +194,7 @@ const notifyTargets = [
 ].map((t) => t.trim()).filter((t) => t && !t.startsWith('#'));
 // --web-push: the same notifications, to the browsers that turn them on (see webpush.js).
 const webPush = env.AGENT_HUB_WEB_PUSH === '1'
-  ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null, epoch: crypto.createHash('sha256').update(viewerHash || 'none').digest('hex').slice(0, 16) })
+  ? new WebPush({ dataDir: env.AGENT_HUB_DATA_DIR || null, password: VIEWER_PASSWORD || '' })
   : null;
 let notifier = null;
 if (notifyTargets.length || webPush) {

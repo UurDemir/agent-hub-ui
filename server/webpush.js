@@ -7,8 +7,9 @@
 //
 // Keys and subscriptions live in <data dir>/web-push.json (0600) with --data-dir, otherwise only in
 // memory: a restart then asks each browser to subscribe again. Each subscription remembers the viewer
-// password it was made under (`epoch`, a hash of it): changing or removing --viewer-password drops
-// them all, so someone who lost access stops getting notifications too.
+// password it was made under (`epoch`: scrypt of it with a random salt kept in the same file, slow
+// to guess from): changing or removing --viewer-password drops them all, so someone who lost access
+// stops getting notifications too.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,8 +73,7 @@ function loadKeys(jwk) {
 
 export class WebPush {
   // send(url, init): the HTTP call, replaceable in tests.
-  constructor({ dataDir = null, epoch = '', send, log = console } = {}) {
-    this.epoch = String(epoch);
+  constructor({ dataDir = null, password = '', send, log = console } = {}) {
     this.added = [];
     this.file = dataDir ? path.join(dataDir, 'web-push.json') : null;
     this.log = log;
@@ -82,6 +82,8 @@ export class WebPush {
     let saved = null;
     try { saved = this.file && JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
     try { this.keys = loadKeys(saved?.vapid); } catch { this.keys = loadKeys(null); saved = null; }
+    this.salt = typeof saved?.salt === 'string' && saved.salt.length === 32 ? saved.salt : crypto.randomBytes(16).toString('hex');
+    this.epoch = crypto.scryptSync(String(password || ''), this.salt, 16, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString('hex');
     const kept = (Array.isArray(saved?.subs) ? saved.subs : []).filter((s) => s?.epoch === this.epoch);
     this.subs = kept.map((s) => cleanSubscription({ endpoint: s.endpoint, keys: s })).filter(Boolean).map((s) => ({ ...s, epoch: this.epoch }));
     if (!saved || this.subs.length !== (saved.subs?.length || 0)) this.save();
@@ -94,7 +96,7 @@ export class WebPush {
     const tmp = `${this.file}.${process.pid}.tmp`;
     try {
       const vapid = this.keys.privateKey.export({ format: 'jwk' });
-      fs.writeFileSync(tmp, JSON.stringify({ vapid, subs: this.subs }), { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify({ vapid, salt: this.salt, subs: this.subs }), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
     } catch (e) { this.log.error(`[web-push] can't save ${this.file}: ${e.message}`); }
   }
