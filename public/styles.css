@@ -874,7 +874,8 @@ a.tl-row:hover { background: var(--panel2); }
   .counters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .counters::-webkit-scrollbar { display: none; }
   .ctr { flex: none; }
-  .top-actions { gap: 8px; }
+  .top-actions { gap: 8px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .machine-pick { max-width: 42vw; }
   #notify { padding: 6px 8px; }
 
   /* The agent's details open as a full-screen sheet over the list (openSheet() in app.js). */
@@ -908,6 +909,7 @@ a.tl-row:hover { background: var(--panel2); }
   .us-grid { grid-template-columns: minmax(0, 1fr); }
   .tl-row { grid-template-columns: 110px minmax(0, 1fr); gap: 8px; padding: 5px 10px; }
   .tl-label span:not(.dot) { display: none; }
+  .tl-axis span:nth-child(even) { display: none; }
   .tl-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hm { gap: 2px; padding: 10px 8px; grid-template-columns: 26px repeat(24, minmax(0, 1fr)); }
   .wu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
