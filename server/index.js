@@ -18,6 +18,7 @@ import { Sources } from './sources.js';
 import { metrics } from './metrics.js';
 import { Notifier } from './notify.js';
 import { WebPush } from './webpush.js';
+import { StatusLog } from './timeline.js';
 import { LocalHistory } from './history.js';
 import { MAX_MESSAGE_BODY, cleanMessage, sweepImages } from './attachments.js';
 import { Inbox, Outbox } from './relay.js';
@@ -222,9 +223,11 @@ const broadcast = (type, json) => { for (const res of clients) res.write(frame(t
 let lastAgents = '';
 let lastMachines = '';
 let agentsTimer = null;
+const statusLog = new StatusLog();
 function pushAgents() {
   agentsTimer = null;
   const list = agents();
+  statusLog.record(list);
   const json = JSON.stringify(list);
   if (json !== lastAgents) { lastAgents = json; broadcast('agents', json); }
   notifier?.check(list, machines());
@@ -477,6 +480,9 @@ function handle(req, res) {
     if (!METRICS) return json(res, 404, { error: 'Metrics are off. Start Agent Hub with --metrics.' });
     res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-cache' });
     return res.end(metrics({ agents: agents(), machines: machines(), others: others(), host: os.hostname() }));
+  }
+  if (req.url === '/api/timeline' || req.url.startsWith('/api/timeline?')) {
+    return json(res, 200, statusLog.spans(new URL(req.url, 'http://x').searchParams.get('hours')));
   }
   if (req.url === '/api/agents') {
     res.writeHead(200, { 'Content-Type': 'application/json' });

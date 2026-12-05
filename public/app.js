@@ -232,6 +232,7 @@ function renderMachines() {
   const ms = state.machines;
   const pick = $('#machine-pick');
   pick.hidden = !ms;
+  $('#tabs a[data-view=machines]').hidden = !ms;
   $('#machines-h').hidden = !ms;
   $('#machines').hidden = !ms;
   $('#others-h').textContent = ms ? 'Other AI tools' : 'Other AI tools on this PC';
@@ -273,6 +274,7 @@ function cardHTML(a) {
     <div class="card-top">
       <span class="dot"></span><span class="status">${STATUS_LABEL[a.status] || a.status}</span>
       ${kindTag(a)}
+      ${state.clashes?.has(a.key) ? `<span class="tag warn" title="${esc(clashTip(state.clashes.get(a.key)))}">same file</span>` : ''}
       <span class="spacer"></span>
       <span title="Last activity">${a.lastAt ? `<span data-since="${a.lastAt}"></span> ago` : ''}</span>
     </div>
@@ -295,7 +297,55 @@ function cardHTML(a) {
   </article>`;
 }
 
+// Same-file warning: two running agents on one machine that edited the same file in the last 30
+// minutes, which is how parallel agents undo each other's work. Paths come from their edit tool calls
+// (shared from the activity level up, so a machine at metadata takes no part).
+const CLASH_MS = 30 * 60e3;
+function editedPaths(a) {
+  const since = Date.now() - CLASH_MS;
+  const evs = [...state.events].filter(([k]) => k === a.key || k.startsWith(`${a.key}/`)).flatMap(([, list]) => list).filter((e) => e.t >= since);
+  return changedFiles(evs).map((f) => f.path);
+}
+function normPath(p, cwd) {
+  let s = String(p).trim();
+  if (!/^([a-zA-Z]:)?[\\/]/.test(s) && cwd) s = `${cwd}/${s}`;
+  const win = /^[a-zA-Z]:/.test(s) || s.includes('\\');
+  s = s.replace(/\\/g, '/').replace(/\/(\.\/)+/g, '/').replace(/\/{2,}/g, '/');
+  return win ? s.toLowerCase() : s;
+}
+function computeClashes() {
+  const owners = new Map(); // "<machine>|<path>" -> [{ a, path }]
+  for (const a of state.allAgents) {
+    if (a.parent || !a.live || a.status === 'offline') continue;
+    for (const p of new Set(editedPaths(a))) {
+      const id = `${machineOf(a)}|${normPath(p, a.cwd)}`;
+      if (!owners.has(id)) owners.set(id, []);
+      owners.get(id).push({ a, path: p });
+    }
+  }
+  const out = new Map(); // agent key -> [{ id, path, with: [names] }]
+  for (const [id, list] of owners) {
+    if (list.length < 2) continue;
+    for (const x of list) {
+      if (!out.has(x.a.key)) out.set(x.a.key, []);
+      out.get(x.a.key).push({ id, path: x.path, with: list.filter((y) => y !== x).map((y) => y.a.name) });
+    }
+  }
+  return out;
+}
+const clashTip = (list) => list.map((c) => `${c.path}, also edited by ${c.with.join(', ')}`).join('\n');
+let clashIds = new Set();
+function checkClashes() {
+  state.clashes = computeClashes();
+  const ids = new Set([...state.clashes.values()].flat().map((c) => c.id));
+  for (const c of [...state.clashes.values()].flat()) {
+    if (!clashIds.has(c.id)) { notify('Two agents are editing the same file', `${c.path}: ${c.with.join(', ')}`); clashIds.add(c.id); }
+  }
+  clashIds = ids;
+}
+
 function renderCards() {
+  checkClashes();
   const live = state.agents.filter((a) => a.live);
   const ended = state.agents.filter((a) => !a.live);
   $('#cards').innerHTML = live.length ? live.map(cardHTML).join('') : '<div class="others"><span class="none">No agent sessions are running right now.</span></div>';
@@ -499,6 +549,7 @@ function detailHeadHTML(a) {
       ${!isSub ? kv('Session', a.sessionId) : ''}
     </dl>
     ${(a.parent || a).remote && SHARE_NOTE[(a.parent || a).share] ? `<div class="share-note">${esc(SHARE_NOTE[(a.parent || a).share])}</div>` : ''}
+    ${!a.parent && state.clashes?.has(a.key) ? `<div class="clash-note"><b>Same file as another agent.</b> ${state.clashes.get(a.key).map((c) => `<div><code>${esc(c.path)}</code> · also ${esc(c.with.join(', '))}</div>`).join('')}</div>` : ''}
     ${!isSub && a.prs?.length ? `<div class="chips">${a.prs.map((p) => `<a class="chip-sub" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">PR #${esc(p.number)}</a>`).join('')}</div>` : ''}
   </div>`;
 

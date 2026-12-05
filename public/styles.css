@@ -759,6 +759,54 @@ main#view-canvas { position: fixed; inset: var(--top, 64px) 0 0 0; padding: 0; g
 .other.machine.on { border-color: rgba(62, 224, 143, .45); }
 .share-note { font-size: 12px; color: var(--dim); border-left: 2px solid var(--line2); padding-left: 8px; }
 
+/* ---------- same-file warning ---------- */
+.clash-note { font-size: 12px; color: var(--waiting); border-left: 2px solid var(--waiting); padding-left: 8px; display: grid; gap: 2px; }
+.clash-note code { font: 11px var(--mono); color: var(--text); overflow-wrap: anywhere; }
+
+/* ---------- timeline ---------- */
+.tl-cards { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.tl-warn { color: var(--waiting) !important; }
+.tl { padding-bottom: 8px; }
+.tl .legend span { display: inline-flex; align-items: center; gap: 5px; }
+.tl-key { display: inline-block; width: 14px; height: 8px; border-radius: 2px; }
+.tl-key.tick { width: 2px; height: 10px; background: var(--c-read); }
+.tl-row { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: center; padding: 5px 16px; color: inherit; text-decoration: none; }
+a.tl-row:hover { background: var(--panel2); }
+.tl-axis { padding-top: 8px; padding-bottom: 0; }
+.tl-axis .tl-track { height: 16px; background: none; }
+.tl-axis span { position: absolute; transform: translateX(-50%); font: 10px var(--mono); color: var(--dim); white-space: nowrap; }
+.tl-group { padding: 10px 16px 2px; font: 600 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.tl-label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tl-label > div { min-width: 0; display: grid; }
+.tl-label b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-label span:not(.dot) { font: 11px var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-label .dot { flex: none; }
+.tl-track { position: relative; height: 22px; background: rgba(255, 255, 255, .02); border-radius: 4px; overflow: hidden; }
+.tl-grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.tl-span { position: absolute; top: 4px; bottom: 4px; border-radius: 3px; min-width: 2px; }
+.tl-span.s-working, .tl-key.s-working { background: rgba(62, 224, 143, .55); }
+.tl-span.s-waiting, .tl-key.s-waiting { background: rgba(255, 181, 71, .75); }
+.tl-span.s-idle, .tl-key.s-idle { background: rgba(125, 141, 176, .25); }
+.tl-tick { position: absolute; top: 2px; bottom: 2px; width: 1.5px; opacity: .9; pointer-events: none; }
+
+/* ---------- machines ---------- */
+.mc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; }
+.mc { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.mc.off { opacity: .65; }
+.mc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mc-head h3 { font-size: 16px; margin-right: auto; }
+.mc-counts { display: flex; gap: 14px; font: 12px var(--mono); color: var(--muted); }
+.mc-counts b { font-size: 15px; color: var(--text); }
+.mc-counts .c-working { color: var(--working); }
+.mc-counts .c-waiting { color: var(--waiting); }
+.mc-bars { display: flex; align-items: flex-end; gap: 2px; height: 34px; }
+.mc-bars i { flex: 1; background: rgba(90, 167, 255, .55); border-radius: 1px; }
+.mc-agents { display: flex; flex-wrap: wrap; gap: 6px; }
+.mc-agents a { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line2); border-radius: 99px; font-size: 12px; color: var(--muted); text-decoration: none; }
+.mc-agents a:hover { color: var(--text); }
+.mc-none { font: 12px var(--mono); color: var(--dim); }
+.mc .btn { align-self: flex-start; }
+
 /* ---------- phone ---------- */
 @media (max-width: 700px) {
   /* Header: brand and status on one row, then the tabs and the counters, each one swipeable row. */
@@ -800,6 +848,9 @@ main#view-canvas { position: fixed; inset: var(--top, 64px) 0 0 0; padding: 0; g
   .us-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .us-card b { font-size: 17px; }
   .us-grid { grid-template-columns: minmax(0, 1fr); }
+  .tl-row { grid-template-columns: 110px minmax(0, 1fr); gap: 8px; padding: 5px 10px; }
+  .tl-label span:not(.dot) { display: none; }
+  .tl-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pj-hero > div:first-child { min-width: 0; max-width: 100%; }
   .us-table { display: block; overflow-x: auto; }
   .us-table th, .us-table td { padding: 6px 8px; }
