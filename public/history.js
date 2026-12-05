@@ -159,6 +159,8 @@ function renderHistoryDetail() {
       ${a.remote && SHARE_NOTE[a.share] ? `<div class="share-note">${esc(SHARE_NOTE[a.share])}</div>` : ''}
     </div>
     ${a.todos?.length ? `<div class="d-section"><h4>Plan</h4><ul class="todos">${a.todos.map((t) => `<li class="${esc(t.status)}">${esc(t.content)}</li>`).join('')}</ul></div>` : ''}
+    ${wrapUpHTML(a, evs)}
+    ${toolStatsHTML(evs)}
     ${filesChangedHTML(`history:${HS.key}`, evs)}
     <div class="feed-h"><h4 style="margin:0;font:600 11px var(--mono);letter-spacing:.1em;color:var(--dim)">TIMELINE · NEWEST FIRST</h4><span class="ev-time">${evs.length} events</span></div>
     <div class="feed">${evs.length ? evs.slice().reverse().map((e) => eventHTML(e, a)).join('') : '<div class="ev ev-note">No activity was recorded.</div>'}</div>`;
@@ -233,6 +235,25 @@ function renderUsage() {
     const max = Math.max(...days.map((x) => metric(x.d)), 1e-9);
     html += `<div><div class="us-chart">${days.map((x) => `<div class="us-bar" style="height:${Math.max(1, (metric(x.d) / max) * 100).toFixed(1)}%" title="${esc(x.t.toLocaleDateString())}: ${x.d ? `${fmtK(x.d.out)} output tokens${l.priced ? ` · ${fmtUsd(x.d.cost)}` : ''}` : 'no sessions'}"></div>`).join('')}</div>
       <div class="us-axis"><span>${esc(days[0].t.toLocaleDateString())}</span><span>${l.priced ? 'estimated cost per day' : 'output tokens per day'}</span><span>today</span></div></div>`;
+    // Today against the daily budget (kept in this browser).
+    const today = l.priced ? (l.byDay.find((d) => d.day === todayKey())?.cost || 0) : null;
+    const over = BUDGET.usd && today != null && today >= BUDGET.usd;
+    html += `<section class="panel us-budget"><div class="panel-h"><h2>Daily budget</h2><span class="sub">a warning, and a notification if those are on, once today's estimated cost passes it · kept in this browser</span></div>
+      <div class="bd-row">
+        ${today == null ? '<span class="m">Costs appear once Claude Code has recorded some.</span>'
+          : `<div class="bd-bar ${over ? 'over' : ''}"><i style="width:${BUDGET.usd ? Math.min(100, (today / BUDGET.usd) * 100).toFixed(1) : 0}%"></i></div>
+            <span class="bd-now">≈ ${fmtUsd(today)} today${BUDGET.usd ? ` of ${fmtUsd(BUDGET.usd)}` : ''}</span>`}
+        <label class="bd-set">$ <input id="bd-usd" type="number" min="0" step="1" inputmode="decimal" value="${BUDGET.usd || ''}" placeholder="no budget" aria-label="Daily budget in dollars"></label>
+        <button class="btn" id="bd-save">Set</button>
+      </div></section>`;
+    // When the agents work: replies per hour of the week.
+    if (l.byHour?.some(Boolean)) {
+      const top = Math.max(...l.byHour);
+      const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      html += `<section class="panel"><div class="panel-h"><h2>When your agents work</h2><span class="sub">replies per hour of the week, last ${l.days} days</span></div>
+        <div class="hm">${DAYS.map((d, i) => `<span class="hm-d">${d}</span>${l.byHour.slice(i * 24, i * 24 + 24).map((n, h) => `<i style="opacity:${n ? (0.18 + (0.82 * n) / top).toFixed(2) : 0.05}" title="${d} ${String(h).padStart(2, '0')}:00 · ${Number(n)} replies"></i>`).join('')}`).join('')}
+          ${[0, 6, 12, 18].map((h) => `<span class="hm-h" style="grid-column:${h + 2}">${h}:00</span>`).join('')}</div></section>`;
+    }
     html += `<div class="us-grid">
       <section class="panel"><div class="panel-h"><h2>By project</h2></div>${usageTable(l.byProject.slice(0, 25), 'project', 'Project')}</section>
       <section class="panel"><div class="panel-h"><h2>By model</h2></div>${usageTable(l.byModel, 'model', 'Model')}</section>
@@ -253,7 +274,39 @@ function bindUsage() {
   for (const b of document.querySelectorAll('#us-days button')) {
     b.onclick = () => { HS.days = Number(b.dataset.days); loadUsage(); };
   }
+  const save = $('#bd-save');
+  if (save) {
+    save.onclick = () => {
+      BUDGET.usd = Math.max(0, Number($('#bd-usd').value) || 0);
+      store.set('budget', BUDGET.usd ? String(BUDGET.usd) : '');
+      store.set('budgetHit', '');
+      renderUsage();
+      checkBudget();
+    };
+  }
 }
+
+/* ---------- daily budget ---------- */
+
+// Checked every 5 minutes on this PC's dashboard while a budget is set; once today's estimated
+// cost passes it the header shows it, and a notification goes out once a day.
+const todayKey = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+const BUDGET = { usd: Number(store.get('budget', '')) || 0, today: null };
+async function checkBudget() {
+  if (!BUDGET.usd || !state.projectsOn) { BUDGET.today = null; renderCounters(); return; }
+  try {
+    const u = await getJson('/api/usage?days=1');
+    const l = u.local;
+    BUDGET.today = l?.priced ? (l.byDay.find((d) => d.day === todayKey())?.cost || 0) : null;
+    if (BUDGET.today != null && BUDGET.today >= BUDGET.usd && store.get('budgetHit', '') !== todayKey()) {
+      store.set('budgetHit', todayKey());
+      notify('Daily budget reached', `About ${fmtUsd(BUDGET.today)} today, past your ${fmtUsd(BUDGET.usd)} budget.`);
+    }
+  } catch { /* try again later */ }
+  renderCounters();
+}
+setTimeout(checkBudget, 4000);
+setInterval(checkBudget, 300e3);
 
 function showUsage() {
   // Reloaded on each visit: the numbers grow while sessions run (the server caches per file).

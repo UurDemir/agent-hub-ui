@@ -156,11 +156,13 @@ function setAgents(agents) {
   state.byKey = new Map();
   for (const a of agents) {
     state.byKey.set(a.key, a);
+    noteContext(a);
     for (const s of a.subagents) { s.parent = a; s.name = s.type; state.byKey.set(s.key, s); }
   }
   for (const k of [...state.events.keys()]) {
     if (!state.byKey.has(k)) { state.events.delete(k); state.seen.delete(k); }
   }
+  for (const k of [...state.ctxHist.keys()]) if (!state.byKey.has(k)) state.ctxHist.delete(k);
   for (const a of agents) {
     const prev = state.prevStatus.get(a.key);
     if (prev === 'working' && (a.status === 'idle' || a.status === 'waiting')) {
@@ -201,7 +203,8 @@ function renderCounters() {
     <span class="ctr waiting ${waiting ? 'hot' : ''}"><b>${waiting}</b> need you</span>
     <span class="ctr"><b>${count('idle')}</b> idle</span>
     <span class="ctr"><b>${subs}</b> subagents active</span>
-    <span class="ctr"><b>${visibleOthers().length}</b> other tools</span>`;
+    <span class="ctr"><b>${visibleOthers().length}</b> other tools</span>
+    ${typeof BUDGET !== 'undefined' && BUDGET.usd && BUDGET.today != null ? `<a class="ctr budget ${BUDGET.today >= BUDGET.usd ? 'over' : ''}" href="#/usage" title="Today's estimated cost against your daily budget"><b>${esc(fmtUsd(BUDGET.today))}</b> of ${esc(fmtUsd(BUDGET.usd))} today</a>` : ''}`;
   const w = count('working');
   document.title = `${waiting ? '⚠ ' : ''}${w ? `(${w}) ` : ''}Agent Hub`;
 }
@@ -542,7 +545,6 @@ function detailHeadHTML(a) {
       ${!isSub && (a.remote || isOtherTool(a) || !state.projectsOn) ? kv('Folder', a.cwd || a.project) : ''}
       ${isSub ? '' : kv('Branch', a.branch)}
       ${kv('Model', a.model)}
-      <dt>Context</dt><dd>${fmtK(a.context)} tokens</dd>
       <dt>Output</dt><dd>${fmtK(a.outTokens)} tokens · ${a.toolCount} tool calls</dd>
       ${a.startedAt ? `<dt>Started</dt><dd>${fmtTime(a.startedAt)} · <span data-since="${a.startedAt}"></span> ago</dd>` : ''}
       ${!isSub && a.pid ? kv('Process', `pid ${a.pid}${a.version ? ' · v' + a.version : ''}`) : ''}
@@ -573,8 +575,107 @@ function detailHeadHTML(a) {
           <span class="m">${s.status === 'working' ? esc(s.now?.verb || '') : STATUS_LABEL[s.status]} · ${s.toolCount} tools</span>
         </div>`).join('')}</div></div>`;
   }
-  html += filesChangedHTML(a.key, state.events.get(a.key) || []);
+  const evs = state.events.get(a.key) || [];
+  if (a.status === 'offline') html += wrapUpHTML(a, evs);
+  html += contextHTML(a, evs);
+  html += toolStatsHTML(evs);
+  html += filesChangedHTML(a.key, evs);
   return html;
+}
+
+/* ---------------- context, tools, wrap-up ---------------- */
+
+// Context size over time (state.ctxHist, seeded from /api/timeline when an agent is opened and
+// extended from the stream), against the model's window. The window isn't recorded anywhere, so it
+// is 200k unless the model says 1M or the context is already past 200k.
+state.ctxHist = new Map();
+const ctxLimit = (a) => (/\[1m\]|-1m\b/i.test(a.model || '') || a.context > 200e3 ? 1e6 : 200e3);
+function noteContext(a) {
+  if (!Number.isFinite(a.context)) return;
+  const h = state.ctxHist.get(a.key) || [];
+  if (h.at(-1)?.[1] !== a.context) h.push([Date.now(), a.context]);
+  if (h.length > 600) h.splice(0, h.length - 600);
+  state.ctxHist.set(a.key, h);
+}
+async function seedContext(key) {
+  try {
+    const d = await getJson('/api/timeline?hours=24');
+    const row = d.rows.find((r) => r.key === key);
+    if (!row?.ctx?.length) return;
+    const live = state.ctxHist.get(key) || [];
+    state.ctxHist.set(key, [...row.ctx.filter(([t]) => !live.length || t < live[0][0]), ...live]);
+    if (state.selected === key) renderDetail();
+  } catch { /* the gauge works without history */ }
+}
+
+function contextHTML(a, evs) {
+  if (!Number.isFinite(a.context) || !a.context) return '';
+  const limit = ctxLimit(a);
+  const pct = Math.min(100, (a.context / limit) * 100);
+  const level = pct >= 85 ? 'hot' : pct >= 60 ? 'warm' : '';
+  const h = state.ctxHist.get(a.key) || [];
+  let spark = '';
+  if (h.length >= 2) {
+    const t0 = h[0][0];
+    const t1 = Math.max(Date.now(), h.at(-1)[0]);
+    const x = (t) => (((t - t0) / Math.max(1, t1 - t0)) * 300).toFixed(1);
+    const y = (n) => (38 - (Math.min(n, limit) / limit) * 36).toFixed(1);
+    const pts = [...h, [t1, h.at(-1)[1]]].map(([t, n]) => `${x(t)},${y(n)}`).join(' ');
+    const compactions = evs.filter((e) => e.kind === 'note' && e.text === 'Context compacted' && e.t >= t0)
+      .map((e) => `<line x1="${x(e.t)}" x2="${x(e.t)}" y1="0" y2="40" class="ctx-compact"><title>Compacted ${esc(fmtTime(e.t))}</title></line>`).join('');
+    spark = `<svg class="ctx-spark" viewBox="0 0 300 40" preserveAspectRatio="none" aria-label="Context size over time">
+        <line x1="0" x2="300" y1="${y(limit * 0.85)}" y2="${y(limit * 0.85)}" class="ctx-line85"/>${compactions}
+        <polyline points="${pts}" class="ctx-path"/></svg>
+      <div class="ctx-axis"><span>${esc(fmtTime(t0))}</span><span>now</span></div>`;
+  }
+  return `<div class="d-section"><h4>Context · ${fmtK(a.context)} of ~${fmtK(limit)}</h4>
+      <div class="ctx-gauge ${level}" title="${pct.toFixed(0)}% of an assumed ${fmtK(limit)}-token window"><i style="width:${pct.toFixed(1)}%"></i></div>
+      ${spark}
+    </div>`;
+}
+
+// What the tool calls were: the mix by category, failures, the slowest, and a call repeated often
+// (an agent rerunning failing tests, say).
+function toolStatsHTML(evs) {
+  const tools = evs.filter((e) => e.kind === 'tool');
+  if (tools.length < 3) return '';
+  const by = new Map();
+  for (const e of tools) by.set(CATS.includes(e.cat) ? e.cat : 'other', (by.get(CATS.includes(e.cat) ? e.cat : 'other') || 0) + 1);
+  const failed = tools.filter((e) => e.result && !e.result.ok);
+  const slow = tools.filter((e) => e.result?.ms > 0).sort((p, q) => q.result.ms - p.result.ms).slice(0, 3);
+  const counts = new Map();
+  for (const e of tools) if (e.summary) { const k = `${e.label} ${e.summary}`; counts.set(k, (counts.get(k) || 0) + 1); }
+  const repeated = [...counts].filter(([, n]) => n >= 3).sort((p, q) => q[1] - p[1]).slice(0, 2);
+  const cats = [...by].sort((p, q) => q[1] - p[1]);
+  return `<div class="d-section"><h4>Tool calls · ${tools.length}${failed.length ? ` · <span class="err">${failed.length} failed (${Math.round((failed.length / tools.length) * 100)}%)</span>` : ''}</h4>
+      <div class="ts-bar">${cats.map(([c, n]) => `<i style="width:${((n / tools.length) * 100).toFixed(2)}%;background:var(--c-${c})" title="${esc(CAT_NAME[c] || c)}: ${n}"></i>`).join('')}</div>
+      <div class="ts-legend">${cats.map(([c, n]) => `<span><i style="background:var(--c-${c})"></i>${esc(CAT_NAME[c] || c)} ${n}</span>`).join('')}</div>
+      ${slow.length ? `<div class="ts-list"><b>Slowest</b>${slow.map((e) => `<div><span>${esc(e.label)}</span> <span class="m">${esc(e.summary || '')}</span> <em>${fmtMs(e.result.ms)}</em></div>`).join('')}</div>` : ''}
+      ${repeated.length ? `<div class="ts-list"><b>Repeated</b>${repeated.map(([k, n]) => `<div><span class="m">${esc(k)}</span> <em>×${n}</em></div>`).join('')}</div>` : ''}
+    </div>`;
+}
+const CAT_NAME = { read: 'Read / search', edit: 'Edit', run: 'Shell', web: 'Web', agent: 'Subagent', mcp: 'MCP', plan: 'Plan', ask: 'Ask', other: 'Other' };
+
+// A finished session in a few numbers.
+function wrapUpHTML(a, evs) {
+  const tools = evs.filter((e) => e.kind === 'tool');
+  const failedRuns = tools.filter((e) => e.cat === 'run' && e.result && !e.result.ok);
+  const files = changedFiles(evs).length;
+  const prs = evs.filter((e) => e.kind === 'pr' && e.url);
+  const dur = a.startedAt && a.lastAt ? a.lastAt - a.startedAt : 0;
+  const cell = (v, label) => `<div><b>${v}</b><span>${label}</span></div>`;
+  return `<div class="d-section wrap-up"><h4>Wrap-up</h4>
+      <div class="wu-grid">
+        ${dur ? cell(esc(fmtDur(dur)), 'long') : ''}
+        ${typeof a.cost === 'number' ? cell(`≈ ${esc(fmtUsd(a.cost))}`, 'cost') : ''}
+        ${cell(fmtK(a.outTokens), 'output tokens')}
+        ${cell(Number(a.toolCount) || tools.length, 'tool calls')}
+        ${cell(files, files === 1 ? 'file changed' : 'files changed')}
+        ${cell(failedRuns.length, failedRuns.length === 1 ? 'failed command' : 'failed commands')}
+      </div>
+      ${prs.length ? `<div class="chips">${prs.map((p) => `<a class="chip-sub" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.text || 'PR')}</a>`).join('')}</div>` : ''}
+      ${failedRuns.length ? `<div class="ts-list"><b>Failed commands</b>${failedRuns.slice(-3).map((e) => `<div><span class="m">${esc(e.summary || e.label)}</span></div>`).join('')}</div>` : ''}
+    </div>`;
 }
 
 /* ---------------- files changed ---------------- */
@@ -661,6 +762,7 @@ function renderDetail() {
   }
   if (state.detailKey !== a.key) {
     state.detailKey = a.key;
+    seedContext(a.key);
     host.innerHTML = `<button class="btn sheet-close" type="button" data-sheet-close>← Agents</button>
       <div id="d-top"></div>
       <div id="compose"></div>
@@ -1079,6 +1181,84 @@ document.addEventListener('keydown', (ev) => {
   sendMessage(ev.target.form);
 });
 
+/* ---------------- command palette (Ctrl+K) ---------------- */
+
+// Jump to any page, agent, machine or project by typing part of its name.
+const PAL = { items: [], shown: [], i: 0, projects: null };
+function paletteItems() {
+  const pages = [['Live', '#/'], ['Canvas', '#/canvas'], ['Timeline', '#/timeline'], ['History', '#/history'], ['Usage', '#/usage'],
+    ...(state.machines ? [['Machines', '#/machines']] : []), ...(state.projectsOn ? [['Projects', '#/projects']] : [])];
+  return [
+    ...state.allAgents.map((a) => ({ kind: 'agent', title: a.name, sub: [STATUS_LABEL[a.status], state.machines ? machineName(a) : '', a.project].filter(Boolean).join(' · '), go: `#/live/${encodeURIComponent(a.key)}`, status: a.status })),
+    ...pages.map(([title, go]) => ({ kind: 'page', title, sub: 'page', go })),
+    ...(state.machines || []).map((m) => ({ kind: 'machine', title: m.name, sub: `machine${m.online ? '' : ' · offline'}`, go: '#/machines' })),
+    ...(PAL.projects || []).map((p) => ({ kind: 'project', title: p.name, sub: p.path, go: `#/projects/${encodeURIComponent(p.id)}` })),
+  ];
+}
+// Every typed character in order, earlier and closer matches first.
+function paletteScore(text, q) {
+  const s = text.toLowerCase();
+  const at = s.indexOf(q);
+  if (at >= 0) return 1000 - at;
+  let i = 0, gaps = 0, last = -1;
+  for (const ch of q) {
+    const j = s.indexOf(ch, last + 1);
+    if (j < 0) return -1;
+    gaps += j - last - 1;
+    last = j;
+    i++;
+  }
+  return 500 - gaps;
+}
+function renderPalette() {
+  const q = $('#pal-q').value.trim().toLowerCase();
+  PAL.shown = (q ? PAL.items.map((x) => ({ x, s: Math.max(paletteScore(x.title, q), paletteScore(x.sub, q) - 300) })).filter((r) => r.s >= 0).sort((p, r) => r.s - p.s).map((r) => r.x) : PAL.items).slice(0, 12);
+  PAL.i = Math.min(PAL.i, Math.max(0, PAL.shown.length - 1));
+  $('#pal-list').innerHTML = PAL.shown.length ? PAL.shown.map((x, i) => `<a href="${esc(x.go)}" class="pal-item ${i === PAL.i ? 'on' : ''} ${x.status ? `s-${esc(x.status)}` : ''}" data-pal="${i}">
+      ${x.kind === 'agent' ? '<span class="dot"></span>' : `<span class="pal-kind">${esc(x.kind)}</span>`}<b>${esc(x.title)}</b><span class="pal-sub">${esc(x.sub)}</span></a>`).join('')
+    : '<div class="pal-none">Nothing matches.</div>';
+}
+function openPalette() {
+  let el = $('#palette');
+  if (!el) {
+    document.body.insertAdjacentHTML('beforeend', `<div id="palette" hidden><div class="pal-box" role="dialog" aria-label="Go to">
+        <input id="pal-q" placeholder="Go to an agent, page, machine or project…" autocomplete="off" spellcheck="false">
+        <div id="pal-list"></div><div class="pal-hint">↑↓ to pick · Enter to open · Esc to close</div></div></div>`);
+    el = $('#palette');
+    el.addEventListener('click', (ev) => { if (ev.target === el || ev.target.closest('.pal-item')) closePalette(); });
+    $('#pal-q').addEventListener('input', () => { PAL.i = 0; renderPalette(); });
+  }
+  if (state.projectsOn && !PAL.projects) {
+    getJson('/api/projects').then((d) => { PAL.projects = d.projects || []; if (!el.hidden) { PAL.items = paletteItems(); renderPalette(); } }).catch(() => { PAL.projects = []; });
+  }
+  PAL.items = paletteItems();
+  PAL.i = 0;
+  $('#pal-q').value = '';
+  el.hidden = false;
+  renderPalette();
+  $('#pal-q').focus();
+}
+function closePalette() { const el = $('#palette'); if (el) el.hidden = true; }
+document.addEventListener('keydown', (ev) => {
+  const open = $('#palette') && !$('#palette').hidden;
+  if ((ev.key === 'k' || ev.key === 'K') && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); if (open) closePalette(); else openPalette(); return; }
+  if (!open) {
+    if (ev.key === '/' && !ev.target.closest?.('input, textarea, select, [contenteditable]')) { ev.preventDefault(); openPalette(); }
+    return;
+  }
+  if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); }
+  else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    PAL.i = (PAL.i + (ev.key === 'ArrowDown' ? 1 : -1) + PAL.shown.length) % Math.max(1, PAL.shown.length);
+    renderPalette();
+  } else if (ev.key === 'Enter' && PAL.shown[PAL.i]) {
+    ev.preventDefault();
+    location.hash = PAL.shown[PAL.i].go;
+    closePalette();
+  }
+});
+
+$('#pal-open').onclick = openPalette;
 $('#machine-pick').addEventListener('change', (ev) => pickMachine(ev.target.value));
 $('#lanes').addEventListener('mousemove', laneTip);
 $('#lanes').addEventListener('mouseleave', () => { $('#tip').hidden = true; });
